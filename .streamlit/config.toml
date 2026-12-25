@@ -1,0 +1,12 @@
+# Colors of the web page. The diagram uses the same dark surface color (see schematic.py).
+[theme.light]
+primaryColor = "#1b64be"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f6fa"
+textColor = "#191919"
+
+[theme.dark]
+primaryColor = "#338ced"
+backgroundColor = "#12161c"
+secondaryBackgroundColor = "#1c222b"
+textColor = "#efefef"

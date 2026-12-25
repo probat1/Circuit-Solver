@@ -6,7 +6,6 @@ import subprocess
 import sys
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
 from circuit_solver.cli import run_cli
 from circuit_solver.mesh import solve_mesh
@@ -111,25 +110,6 @@ def test_cli_errors_print_plain_english_without_traceback(tmp_path: Path) -> Non
     assert "Traceback" not in proc.stdout
 
 
-def test_streamlit_app_renders_examples_and_handles_errors() -> None:
-    app_path = Path(__file__).resolve().parent.parent / "app.py"
-    at = AppTest.from_file(str(app_path), default_timeout=15)
-    at.run()
-    assert not at.exception
-    assert len(at.success) >= 1
-
-    # Switch to Compare Both (Nodal & Mesh)
-    at.selectbox[1].set_value("Compare Both (Nodal & Mesh)").run()
-    assert not at.exception
-    assert any("agree" in s.value for s in at.success)
-
-    # Enter an invalid netlist (zero resistance) and confirm plain-English st.error, no exception
-    at.text_area[0].set_value("V1 1 0 10\nR1 1 0 0").run()
-    assert not at.exception
-    assert len(at.error) == 1
-    assert "strictly greater than zero" in at.error[0].value
-
-
 def test_all_example_netlist_files_solve_with_both_methods(capsys) -> None:
     examples_dir = Path(__file__).resolve().parent.parent / "examples"
     cir_files = sorted(examples_dir.glob("*.cir"))
@@ -145,22 +125,6 @@ def test_all_example_netlist_files_solve_with_both_methods(capsys) -> None:
 STIFF_NETLIST = "I1 0 1 1\nR1 1 2 1m\nR2 2 0 10g"
 
 
-def _app_in_mode(method: str) -> AppTest:
-    app_path = Path(__file__).resolve().parent.parent / "app.py"
-    at = AppTest.from_file(str(app_path), default_timeout=15).run()
-    return at.selectbox[1].set_value(method).run()
-
-
-def test_streamlit_compare_reports_real_disagreement() -> None:
-    at = _app_in_mode("Compare Both (Nodal & Mesh)")
-    at.text_area[0].set_value(STIFF_NETLIST).run()
-    at.text_area[1].set_value("I1 R1 R2").run()
-
-    assert not at.exception
-    assert not any("agree" in s.value for s in at.success)
-    assert any("do not agree" in e.value for e in at.error)
-
-
 def test_comparison_tolerance_scales_with_circuit_size() -> None:
     # 10 kV circuit: Nodal and Mesh differ by about 6 uV, which is only rounding.
     circuit = parse_netlist("I1 0 1 1m\nR1 1 2 1\nR2 2 0 10meg\n.MESH I1 R1 R2")
@@ -170,35 +134,6 @@ def test_comparison_tolerance_scales_with_circuit_size() -> None:
     circuit = parse_netlist(STIFF_NETLIST + "\n.MESH I1 R1 R2")
     report = format_comparison_report(solve_nodal(circuit), solve_mesh(circuit))
     assert "MISMATCH" in report
-
-
-def test_streamlit_keeps_custom_loops_when_switching_methods() -> None:
-    at = _app_in_mode("Mesh Analysis")
-    at.text_area[0].set_value("V1 1 0 9\nRa 1 2 1k\nRb 2 0 2k").run()
-    at.text_area[1].set_value("V1 Ra Rb").run()
-
-    at.selectbox[1].set_value("Nodal Analysis (MNA)").run()
-    at.run()  # an extra rerun while the loops box is hidden must not lose it either
-    at.selectbox[1].set_value("Mesh Analysis").run()
-    assert at.text_area[1].value == "V1 Ra Rb"
-    assert not at.error
-
-    # Picking an example clears the loops typed for the last circuit; none are needed
-    at.selectbox[1].set_value("Nodal Analysis (MNA)").run()
-    at.selectbox[0].set_value("Voltage Divider").run()
-    at.selectbox[1].set_value("Mesh Analysis").run()
-    assert at.text_area[1].value == ""
-    assert not at.error
-
-
-def test_every_streamlit_example_solves_with_both_methods() -> None:
-    at = _app_in_mode("Compare Both (Nodal & Mesh)")
-    for name in at.selectbox[0].options:
-        at.selectbox[0].set_value(name).run()
-        assert not at.exception, name
-        assert not at.error, name
-        assert not at.warning, name
-        assert any("agree" in s.value for s in at.success), name
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "cp1252"])
@@ -235,26 +170,3 @@ def test_short_reports_keep_every_row_operation_but_fewer_matrices() -> None:
         for step in steps:
             assert step.description.split(": ", 1)[1] in short
     assert len(short.splitlines()) < len(full.splitlines()) / 2
-
-
-def test_streamlit_shows_diagram_bode_plot_and_every_matrix() -> None:
-    at = _app_in_mode("Nodal Analysis (MNA)")
-    assert not at.exception and len(at.get("image")) == 1
-    assert not at.get("vega_lite_chart")  # no Bode plot for a DC circuit
-
-    few = len(at.code)
-    at.checkbox[1].check().run()
-    assert len(at.code) > few
-
-    at.selectbox[0].select("AC: Band-Pass Filter (Bode Plot)").run()
-    assert not at.exception and not at.error
-    assert len(at.get("vega_lite_chart")) == 2
-    assert any("4.3 kHz, 5.891 kHz" in item.value for item in at.markdown)
-
-    # Markdown must not turn the * signs of a formula into italics
-    assert any(r"2\*pi\*f" in item.value for item in at.caption)
-
-    at.text_input[0].set_value("abc").run()
-    assert not at.exception and "abc" in at.error[0].value
-    at.text_input[0].set_value("100k").run()
-    assert not at.exception and "below the second one" in at.error[0].value

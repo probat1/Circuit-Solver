@@ -139,6 +139,13 @@ def test_all_component_kinds_can_be_drawn() -> None:
         assert text in svg
 
 
+def test_dark_drawing_only_changes_the_colors() -> None:
+    circuit = parse_netlist("V1 1 0 5\nR1 1 2 1k\nR2 1 0 1k")
+    light, dark = render_schematic(circuit), render_schematic(circuit, dark=True)
+    assert "#ffffff" in light and "#ffffff" not in dark
+    assert re.sub("#[0-9a-f]{6}", "", light) == re.sub("#[0-9a-f]{6}", "", dark)
+
+
 def test_cli_saves_the_diagram(tmp_path: Path, capsys) -> None:
     netlist = tmp_path / "divider.cir"
     netlist.write_text("V1 1 0 12\nR1 1 2 2k\nR2 2 0 4k\n")

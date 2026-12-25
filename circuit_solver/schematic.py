@@ -18,6 +18,8 @@ from circuit_solver.units import format_with_unit
 INK = "#191919"
 MUTED = "#666666"
 ACCENT = "#1b64be"
+SURFACE = "#ffffff"
+DARK_COLORS = {INK: "#efefef", MUTED: "#a8b0ba", ACCENT: "#6aabf1", SURFACE: "#1c222b"}
 
 MARGIN = 28
 LEVEL_HEIGHT = 64  # vertical distance between arches
@@ -176,7 +178,9 @@ def _clear_center(arch: _Arch, arches: list[_Arch]) -> float:
     return left + width / 2
 
 
-def render_schematic(circuit: Circuit, result: SolutionResult | None = None) -> str:
+def render_schematic(
+    circuit: Circuit, result: SolutionResult | None = None, dark: bool = False
+) -> str:
     """Return an SVG drawing of the circuit, with node voltages if a result is given."""
     order = _order_nodes(circuit)
     place = {name: idx for idx, name in enumerate(order)}
@@ -265,7 +269,7 @@ def render_schematic(circuit: Circuit, result: SolutionResult | None = None) -> 
         dots += [(x, node_y) for x in {*inner, *ends}]
         if len(node.joins) == 1:  # a dead end: show it as an open terminal
             symbols.append(
-                f'<circle cx="{node.joins[0]:.1f}" cy="{node_y:.1f}" r="3.5" fill="#ffffff"/>'
+                f'<circle cx="{node.joins[0]:.1f}" cy="{node_y:.1f}" r="3.5" fill="{SURFACE}"/>'
             )
 
         # Leave a gap that fits the component between this node and the next one
@@ -320,13 +324,17 @@ def render_schematic(circuit: Circuit, result: SolutionResult | None = None) -> 
         for x, y in sorted(dots)
     )
     names = ", ".join(comp.name for comp in circuit.components)
-    return (
+    svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0f}" height="{height:.0f}" '
         f'viewBox="0 0 {width:.0f} {height:.0f}" role="img">'
         f"<title>Circuit diagram with {escape(names)}</title>"
-        f'<rect width="100%" height="100%" rx="8" fill="#ffffff"/>'
+        f'<rect width="100%" height="100%" rx="8" fill="{SURFACE}"/>'
         f'<g fill="none" stroke="{INK}" stroke-width="1.6" stroke-linecap="round" '
         f'stroke-linejoin="round">{"".join(wires)}{"".join(symbols)}{dot_marks}</g>'
         f'<g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="{INK}">'
         f'{"".join(labels)}</g></svg>'
     )
+    if dark:  # names cannot contain these colors, because '#' starts a comment in a netlist
+        for light_color, dark_color in DARK_COLORS.items():
+            svg = svg.replace(light_color, dark_color)
+    return svg

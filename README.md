@@ -4,7 +4,7 @@
 
 **[Try the live demo](https://web-circuit-solver.streamlit.app/)** in your browser, with nothing to install. If it has been asleep, it can take a minute to wake up.
 
-[![The web page solving a supermesh circuit step by step](docs/screenshot.png)](https://web-circuit-solver.streamlit.app/)
+[![The web page with the diagram and answer of a Wheatstone bridge](docs/screenshot.png)](https://web-circuit-solver.streamlit.app/)
 
 ---
 
@@ -37,7 +37,7 @@ python -m circuit_solver examples/rlc_bandpass_sweep.cir --bode 3
 # 7. Save a drawing of the circuit
 python -m circuit_solver examples/supermesh.cir --diagram supermesh.svg
 
-# 8. Launch the interactive Streamlit web page
+# 8. Launch the web page on your own computer
 streamlit run app.py
 
 # 9. Run the full pytest test suite
@@ -173,7 +173,7 @@ Ground is drawn along the bottom and the other nodes along the top. The nodes ar
 ### Hand-Written Gaussian Elimination (`circuit_solver/linear_algebra.py`)
 All `A * x = b` linear systems are solved by pure-Python Gaussian elimination with **partial pivoting** (swapping in the row with the largest absolute pivot value in each column to prevent division by zero on MNA voltage-source rows and minimize floating-point error). `numpy` is **never** imported inside `circuit_solver/` — it is only used in `tests/` to double-check our hand-written solver.
 
-Row operations are grouped by pivot column, with one matrix per column. Systems with more than 5 unknowns show only the first and the final matrix. Use `--full-matrices` (or tick **Show Every Matrix** on the web page) to print the matrix after every row operation.
+Row operations are grouped by pivot column, with one matrix per column. Systems with more than 5 unknowns show only the first and the final matrix. Use `--full-matrices` (or turn on **Show the matrix after every single step** on the web page) to print the matrix after every row operation.
 
 ---
 
