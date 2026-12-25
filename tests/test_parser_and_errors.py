@@ -1,0 +1,137 @@
+"""Tests for Part 1: SPICE suffix parsing, netlist parser, and error handling."""
+
+import pytest
+
+from circuit_solver.errors import ParseError, ValidationError
+from circuit_solver.parser import parse_netlist
+from circuit_solver.units import format_with_unit, parse_value
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("10", 10.0),
+        ("-5.5", -5.5),
+        ("2.2p", 2.2e-12),
+        ("100n", 100e-9),
+        ("4.7u", 4.7e-6),
+        ("1m", 1e-3),
+        ("25M", 25e-3),       # SPICE is case-insensitive: M is milli, MEG is mega
+        ("2k", 2e3),
+        ("3.3K", 3.3e3),
+        ("1.5meg", 1.5e6),
+        ("10MEG", 10e6),
+        ("2g", 2e9),
+        ("1G", 1e9),
+    ],
+)
+def test_parse_value_suffixes(raw: str, expected: float) -> None:
+    assert parse_value(raw) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("bad_value", ["", "abc", "10x", "2km", "meg", "nan", "inf"])
+def test_parse_value_rejects_invalid(bad_value: str) -> None:
+    with pytest.raises(ValueError):
+        parse_value(bad_value)
+
+
+def test_format_with_unit() -> None:
+    assert format_with_unit(0.0, "A") == "0 A"
+    assert format_with_unit(-1e-16, "W") == "0 W"
+    assert format_with_unit(7.2, "V") == "7.2 V"
+    assert format_with_unit(0.0025, "A") == "2.5 mA"
+    assert format_with_unit(2000.0, "Ohm") == "2 kOhm"
+
+
+def test_parse_valid_netlist_with_comments_and_mesh_directives() -> None:
+    netlist = """
+    * Example circuit from prompt
+    V1 1 0 10
+    R1 1 2 2k   # series resistor
+    R2 2 0 3k   ; load resistor
+    I1 0 2 1m
+    .MESH V1 R1 R2
+    .MESH R2 I1
+    """
+    circuit = parse_netlist(netlist)
+    assert len(circuit.components) == 4
+    assert circuit.nodes == ["0", "1", "2"]
+    assert circuit.non_ground_nodes == ["1", "2"]
+    assert circuit.mesh_loops == [["V1", "R1", "R2"], ["R2", "I1"]]
+    r1 = circuit.get_component("R1")
+    assert r1 is not None
+    assert r1.value == pytest.approx(2000.0)
+    assert r1.line_number == 4
+
+
+def test_parser_reports_line_numbers_on_syntax_errors() -> None:
+    bad_tokens = "V1 1 0 10\nR1 1 2\nR2 2 0 1k"
+    with pytest.raises(ParseError, match=r"Line 2:.*Expected 4 fields"):
+        parse_netlist(bad_tokens)
+
+    bad_component = "V1 1 0 10\nR1 1 0 1k\nC1 1 0 10u"
+    with pytest.raises(ParseError, match=r"Line 3:.*Unsupported component 'C1'"):
+        parse_netlist(bad_component)
+
+    bad_number = "V1 1 0 10\nR1 1 0 2z"
+    with pytest.raises(ParseError, match=r"Line 2:.*Invalid numeric value '2z'"):
+        parse_netlist(bad_number)
+
+
+def test_duplicate_component_name_error() -> None:
+    netlist = "V1 1 0 10\nR1 1 2 1k\nr1 2 0 2k"
+    with pytest.raises(ParseError, match=r"Line 3:.*Duplicate component name 'r1'.*line 2"):
+        parse_netlist(netlist)
+
+
+def test_zero_and_negative_resistance_errors() -> None:
+    with pytest.raises(ValidationError, match=r"Line 2:.*strictly greater than zero"):
+        parse_netlist("V1 1 0 10\nR1 1 0 0")
+
+    with pytest.raises(ValidationError, match=r"Line 2:.*strictly greater than zero"):
+        parse_netlist("V1 1 0 10\nR1 1 0 -50")
+
+
+def test_missing_ground_error() -> None:
+    with pytest.raises(ValidationError, match=r"Missing ground node"):
+        parse_netlist("V1 1 2 10\nR1 1 2 1k")
+
+
+def test_floating_disconnected_node_error() -> None:
+    netlist = """
+    V1 1 0 10
+    R1 1 0 1k
+    R2 3 4 2k
+    """
+    with pytest.raises(ValidationError, match=r"Floating node\(s\) detected.*'3'.*'4'"):
+        parse_netlist(netlist)
+
+
+def test_floating_current_source_only_node_error() -> None:
+    netlist = """
+    I1 0 1 2m
+    R1 1 2 1k
+    """
+    # Nodes 1 and 2 only connect to ground via ideal current source I1!
+    with pytest.raises(ValidationError, match=r"Floating node\(s\) detected"):
+        parse_netlist(netlist)
+
+
+def test_conflicting_voltage_sources_parallel_and_loop() -> None:
+    # Direct parallel conflict: 10 V vs 5 V across nodes 1 and 0
+    with pytest.raises(ValidationError, match=r"Conflicting voltage sources"):
+        parse_netlist("V1 1 0 10\nV2 1 0 5\nR1 1 0 1k")
+
+    # Three-source KVL loop conflict: V(1)=10, V(2)-V(1)=5 => V(2)=15, but V3 says V(2)=12
+    netlist_loop = """
+    V1 1 0 10
+    V2 2 1 5
+    V3 2 0 12
+    R1 2 0 1k
+    """
+    with pytest.raises(ValidationError, match=r"Conflicting voltage sources"):
+        parse_netlist(netlist_loop)
+
+    # Identical parallel ideal voltage sources -> indeterminate branch currents
+    with pytest.raises(ValidationError, match=r"parallel ideal voltage sources"):
+        parse_netlist("V1 1 0 10\nV2 1 0 10\nR1 1 0 1k")
