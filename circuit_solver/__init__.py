@@ -18,6 +18,11 @@ from circuit_solver.models import (
 )
 from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist, validate_circuit
+from circuit_solver.printer import (
+    format_augmented_matrix,
+    format_comparison_report,
+    format_solution_report,
+)
 from circuit_solver.units import format_with_unit, parse_value
 
 __all__ = [
@@ -31,6 +36,9 @@ __all__ = [
     "SingularMatrixError",
     "SolutionResult",
     "ValidationError",
+    "format_augmented_matrix",
+    "format_comparison_report",
+    "format_solution_report",
     "format_with_unit",
     "gaussian_elimination",
     "parse_loops_text",
