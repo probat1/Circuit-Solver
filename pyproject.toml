@@ -9,7 +9,7 @@ description = "Exam-style step-by-step DC resistive circuit solver using Nodal (
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "ECE Student" }]
+authors = [{ name = "probat1" }]
 dependencies = [
     "streamlit>=1.30.0",
 ]
