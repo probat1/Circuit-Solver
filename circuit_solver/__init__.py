@@ -15,6 +15,7 @@ from circuit_solver.models import (
     GaussianResult,
     SolutionResult,
 )
+from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist, validate_circuit
 from circuit_solver.units import format_with_unit, parse_value
 
@@ -33,5 +34,6 @@ __all__ = [
     "gaussian_elimination",
     "parse_netlist",
     "parse_value",
+    "solve_nodal",
     "validate_circuit",
 ]
