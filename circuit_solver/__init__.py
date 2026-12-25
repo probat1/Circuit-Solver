@@ -6,6 +6,7 @@ from circuit_solver.errors import (
     SingularMatrixError,
     ValidationError,
 )
+from circuit_solver.linear_algebra import gaussian_elimination
 from circuit_solver.models import (
     Circuit,
     Component,
@@ -29,6 +30,7 @@ __all__ = [
     "SolutionResult",
     "ValidationError",
     "format_with_unit",
+    "gaussian_elimination",
     "parse_netlist",
     "parse_value",
     "validate_circuit",
