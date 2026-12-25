@@ -1,5 +1,12 @@
-"""Tests for Part 5 (Step Printer) and Part 6 (CLI tool)."""
+"""Tests for Part 5 (Step Printer) and Part 6 (CLI tool & Streamlit page)."""
 
+from pathlib import Path
+import subprocess
+import sys
+
+from streamlit.testing.v1 import AppTest
+
+from circuit_solver.cli import run_cli
 from circuit_solver.mesh import solve_mesh
 from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
@@ -56,3 +63,67 @@ def test_comparison_report_shows_nodal_mesh_agreement() -> None:
     assert "Supermesh formed" in comp_report
     assert "Supermesh KVL" in comp_report
     assert "PASS — Nodal and Mesh solutions agree!" in comp_report
+
+
+def test_cli_nodal_mesh_both_and_save_report(tmp_path: Path, capsys) -> None:
+    cir_file = tmp_path / "divider.cir"
+    cir_file.write_text("V1 1 0 12\nR1 1 2 2k\nR2 2 0 4k\n", encoding="utf-8")
+    report_file = tmp_path / "out" / "report.txt"
+
+    exit_code = run_cli(
+        [
+            str(cir_file),
+            "--method",
+            "both",
+            "--loops",
+            "V1 R1 R2",
+            "--steps",
+            "--save",
+            str(report_file),
+        ]
+    )
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "V(2) = 8 V" in captured.out
+    assert "PASS — Nodal and Mesh solutions agree!" in captured.out
+    assert report_file.is_file()
+    saved_text = report_file.read_text(encoding="utf-8")
+    assert "Gaussian Elimination" in saved_text
+    assert "V(2) = 8 V" in saved_text
+
+
+def test_cli_errors_print_plain_english_without_traceback(tmp_path: Path) -> None:
+    bad_file = tmp_path / "bad_no_ground.cir"
+    bad_file.write_text("V1 1 2 10\nR1 1 2 1k\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "circuit_solver", str(bad_file)],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent.parent,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "Error: Missing ground node" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "Traceback" not in proc.stdout
+
+
+def test_streamlit_app_renders_examples_and_handles_errors() -> None:
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    assert not at.exception
+    assert len(at.success) >= 1
+
+    # Switch to Compare Both (Nodal & Mesh)
+    at.selectbox[1].set_value("Compare Both (Nodal & Mesh)").run()
+    assert not at.exception
+    assert any("agree" in s.value for s in at.success)
+
+    # Enter an invalid netlist (zero resistance) and confirm plain-English st.error, no exception
+    at.text_area[0].set_value("V1 1 0 10\nR1 1 0 0").run()
+    assert not at.exception
+    assert len(at.error) == 1
+    assert "strictly greater than zero" in at.error[0].value
+
