@@ -1,9 +1,11 @@
 """Tests for Part 5 (Step Printer) and Part 6 (CLI tool & Streamlit page)."""
 
+import io
 from pathlib import Path
 import subprocess
 import sys
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from circuit_solver.cli import run_cli
@@ -139,3 +141,66 @@ def test_all_example_netlist_files_solve_with_both_methods(capsys) -> None:
         assert "PASS — Nodal and Mesh solutions agree!" in out
 
 
+# 1 mOhm in series with 10 GOhm: too extreme for Nodal in floating point, exact for Mesh.
+STIFF_NETLIST = "I1 0 1 1\nR1 1 2 1m\nR2 2 0 10g"
+
+
+def _app_in_mode(method: str) -> AppTest:
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15).run()
+    return at.selectbox[1].set_value(method).run()
+
+
+def test_streamlit_compare_reports_real_disagreement() -> None:
+    at = _app_in_mode("Compare Both (Nodal & Mesh)")
+    at.text_area[0].set_value(STIFF_NETLIST).run()
+    at.text_area[1].set_value("I1 R1 R2").run()
+
+    assert not at.exception
+    assert not any("agree" in s.value for s in at.success)
+    assert any("do not agree" in e.value for e in at.error)
+
+
+def test_comparison_tolerance_scales_with_circuit_size() -> None:
+    # 10 kV circuit: Nodal and Mesh differ by about 6 uV, which is only rounding.
+    circuit = parse_netlist("I1 0 1 1m\nR1 1 2 1\nR2 2 0 10meg\n.MESH I1 R1 R2")
+    report = format_comparison_report(solve_nodal(circuit), solve_mesh(circuit))
+    assert "PASS — Nodal and Mesh solutions agree!" in report
+
+    circuit = parse_netlist(STIFF_NETLIST + "\n.MESH I1 R1 R2")
+    report = format_comparison_report(solve_nodal(circuit), solve_mesh(circuit))
+    assert "MISMATCH" in report
+
+
+def test_streamlit_keeps_custom_loops_when_switching_methods() -> None:
+    at = _app_in_mode("Mesh Analysis")
+    at.text_area[0].set_value("V1 1 0 9\nRa 1 2 1k\nRb 2 0 2k").run()
+    at.text_area[1].set_value("V1 Ra Rb").run()
+
+    at.selectbox[1].set_value("Nodal Analysis (MNA)").run()
+    at.run()  # an extra rerun while the loops box is hidden must not lose it either
+    at.selectbox[1].set_value("Mesh Analysis").run()
+    assert at.text_area[1].value == "V1 Ra Rb"
+    assert not at.error
+
+    # Picking an example while the loops box is hidden still loads that example's loops
+    at.selectbox[1].set_value("Nodal Analysis (MNA)").run()
+    at.selectbox[0].set_value("Voltage Divider").run()
+    at.selectbox[1].set_value("Mesh Analysis").run()
+    assert at.text_area[1].value == "V1 R1 R2"
+    assert not at.error
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "cp1252"])
+@pytest.mark.parametrize("use_stdin", [False, True])
+def test_cli_reads_common_windows_encodings(
+    encoding: str, use_stdin: bool, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    raw = "V1 1 0 10\nR1 1 0 1k ; draws 10000 µA\n".encode(encoding)
+    cir_file = tmp_path / "windows.cir"
+    cir_file.write_bytes(raw)
+    if use_stdin:
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8"))
+
+    assert run_cli(["-" if use_stdin else str(cir_file)]) == 0
+    assert "V(1) = 10 V" in capsys.readouterr().out

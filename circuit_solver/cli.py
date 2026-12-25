@@ -7,6 +7,7 @@ Usage examples:
 """
 
 import argparse
+import codecs
 from pathlib import Path
 import sys
 
@@ -62,6 +63,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _decode_netlist(raw: bytes) -> str:
+    """Decode netlist bytes saved by common editors and shells, including on Windows."""
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    try:
+        return raw.decode("utf-8-sig")  # plain UTF-8, with or without a byte order mark
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")  # older Windows "ANSI" files
+
+
 def run_cli(argv: list[str] | None = None) -> int:
     """Execute the CLI and return exit code (0 on success, 1 on plain-English error)."""
     if hasattr(sys.stdout, "reconfigure"):
@@ -74,14 +85,14 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     try:
         if args.netlist == "-":
-            netlist_text = sys.stdin.read()
+            netlist_text = _decode_netlist(sys.stdin.buffer.read())
         else:
             netlist_path = Path(args.netlist)
             if not netlist_path.is_file():
                 raise FileNotFoundError(
                     f"Netlist file '{args.netlist}' was not found."
                 )
-            netlist_text = netlist_path.read_text(encoding="utf-8")
+            netlist_text = _decode_netlist(netlist_path.read_bytes())
 
         circuit = parse_netlist(netlist_text)
         explicit_loops = parse_loops_text(args.loops) if args.loops else None

@@ -43,11 +43,14 @@ def parse_netlist(text: str) -> Circuit:
                    I1 0 2 1m
       - Optional mesh loop directive: .MESH <Comp1> <Comp2> ...
       - Comments starting with '*', '#', or ';' and blank lines are ignored.
+
+    Component and node names are case-insensitive, as in SPICE: 'In' and 'in' are the
+    same node, shown with whichever spelling appears first.
     """
     components: list[Component] = []
     mesh_loops: list[list[str]] = []
     seen_names: dict[str, int] = {}  # UPPERCASE name -> line number
-    nodes_found: set[str] = set()
+    node_spelling: dict[str, str] = {}  # UPPERCASE node -> first spelling seen
 
     lines = text.splitlines()
     for index, raw_line in enumerate(lines, start=1):
@@ -88,6 +91,8 @@ def parse_netlist(text: str) -> Circuit:
             )
 
         _, node1, node2, raw_val = tokens
+        node1 = node_spelling.setdefault(node1.upper(), node1)
+        node2 = node_spelling.setdefault(node2.upper(), node2)
         upper_name = name.upper()
         if upper_name in seen_names:
             prev_line = seen_names[upper_name]
@@ -132,13 +137,11 @@ def parse_netlist(text: str) -> Circuit:
             line_number=index,
         )
         components.append(comp)
-        nodes_found.add(node1)
-        nodes_found.add(node2)
 
     if not components:
         raise ParseError("Netlist is empty. Add at least one circuit component.")
 
-    sorted_nodes = _sort_node_names(nodes_found)
+    sorted_nodes = _sort_node_names(set(node_spelling.values()))
     circuit = Circuit(components=components, nodes=sorted_nodes, mesh_loops=mesh_loops)
     validate_circuit(circuit)
     return circuit

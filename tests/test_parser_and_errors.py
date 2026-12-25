@@ -3,6 +3,7 @@
 import pytest
 
 from circuit_solver.errors import ParseError, ValidationError
+from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
 from circuit_solver.units import format_with_unit, parse_value
 
@@ -135,3 +136,13 @@ def test_conflicting_voltage_sources_parallel_and_loop() -> None:
     # Identical parallel ideal voltage sources -> indeterminate branch currents
     with pytest.raises(ValidationError, match=r"parallel ideal voltage sources"):
         parse_netlist("V1 1 0 10\nV2 1 0 10\nR1 1 0 1k")
+
+
+def test_node_names_are_case_insensitive_like_spice() -> None:
+    circuit = parse_netlist("V1 In 0 10\nR1 in 0 1k")
+    assert circuit.nodes == ["0", "In"]  # the first spelling is the one shown
+    result = solve_nodal(circuit)
+    assert result.component_results["R1"].current == pytest.approx(0.01)
+
+    with pytest.raises(ValidationError, match=r"both terminals connected to the same node"):
+        parse_netlist("V1 a 0 10\nR1 a A 1k")

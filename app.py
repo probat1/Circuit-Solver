@@ -12,6 +12,7 @@ from circuit_solver.models import SolutionResult
 from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
 from circuit_solver.printer import (
+    compare_solutions,
     format_augmented_matrix,
     format_comparison_report,
     format_solution_report,
@@ -198,7 +199,10 @@ def main() -> None:
         netlist_text = st.text_area(
             "SPICE-Style Netlist", key="netlist_box", height=180
         )
+        # Streamlit forgets a widget's value while the widget is hidden, so store it
+        # again on every run to keep the user's own loops for when they switch back.
         loops_text = st.session_state.get("loops_box", "")
+        st.session_state["loops_box"] = loops_text
 
     try:
         circuit = parse_netlist(netlist_text)
@@ -221,7 +225,15 @@ def main() -> None:
             report_text = format_comparison_report(
                 nodal_res, mesh_res, show_steps=show_steps
             )
-            st.success("Nodal Analysis and Mesh Analysis agree on all voltages, currents, and powers!")
+            agrees, max_v_diff, max_i_diff = compare_solutions(nodal_res, mesh_res)
+            if agrees:
+                st.success("Nodal Analysis and Mesh Analysis agree on all voltages and currents!")
+            else:
+                st.error(
+                    "Nodal Analysis and Mesh Analysis do not agree: largest difference is "
+                    f"{format_with_unit(max_v_diff, 'V')} and {format_with_unit(max_i_diff, 'A')}. "
+                    "This can happen when resistor values are extremely far apart."
+                )
 
         st.download_button(
             label="Download Full Report (.txt)",

@@ -45,6 +45,7 @@ Each component is written on its own line in SPICE-style format:
 ```
 
 - **Ground node**: Node `0` is always the `0 V` ground reference. Every valid circuit must include node `0`.
+- **Names are case-insensitive**, as in SPICE: `In` and `in` are the same node, and `R1` and `r1` are the same component.
 - **Supported components**:
   - `R...` — **Resistor** (`Value > 0` in Ohms). Current from `Node1` to `Node2` is `(V(Node1) - V(Node2)) / R`.
   - `V...` — **Independent DC Voltage Source** (in Volts). **`Node1` is the positive (`+`) terminal** and **`Node2` is the negative (`-`) terminal**, so `V(Node1) - V(Node2) = Value`.

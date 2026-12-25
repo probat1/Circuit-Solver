@@ -168,6 +168,36 @@ def format_solution_report(result: SolutionResult, show_steps: bool = True) -> s
     return "\n".join(lines)
 
 
+def compare_solutions(
+    nodal_result: SolutionResult,
+    mesh_result: SolutionResult,
+    relative_tolerance: float = 1e-7,
+) -> tuple[bool, float, float]:
+    """Compare two solutions of the same circuit.
+
+    Returns (agrees, largest node voltage difference, largest branch current difference).
+    The tolerance is relative to the largest voltage / current in the circuit, so
+    microamp and kilovolt circuits are judged equally strictly.
+    """
+
+    def largest_difference(first: list[float], second: list[float]) -> tuple[bool, float]:
+        diff = max(abs(a - b) for a, b in zip(first, second))
+        scale = max(abs(val) for val in first + second)
+        return diff <= max(1e-12, relative_tolerance * scale), diff
+
+    nodes = nodal_result.node_voltages
+    names = nodal_result.component_results
+    volts_agree, max_v_diff = largest_difference(
+        [nodal_result.node_voltages[n] for n in nodes],
+        [mesh_result.node_voltages[n] for n in nodes],
+    )
+    amps_agree, max_i_diff = largest_difference(
+        [nodal_result.component_results[c].current for c in names],
+        [mesh_result.component_results[c].current for c in names],
+    )
+    return volts_agree and amps_agree, max_v_diff, max_i_diff
+
+
 def format_comparison_report(
     nodal_result: SolutionResult,
     mesh_result: SolutionResult,
@@ -179,18 +209,7 @@ def format_comparison_report(
         format_solution_report(mesh_result, show_steps=show_steps),
     ]
 
-    max_v_diff = max(
-        abs(nodal_result.node_voltages[n] - mesh_result.node_voltages[n])
-        for n in nodal_result.node_voltages
-    )
-    max_i_diff = max(
-        abs(
-            nodal_result.component_results[c].current
-            - mesh_result.component_results[c].current
-        )
-        for c in nodal_result.component_results
-    )
-    agrees = max_v_diff <= 1e-7 and max_i_diff <= 1e-7
+    agrees, max_v_diff, max_i_diff = compare_solutions(nodal_result, mesh_result)
     verdict = "PASS — Nodal and Mesh solutions agree!" if agrees else "MISMATCH"
 
     summary = [
