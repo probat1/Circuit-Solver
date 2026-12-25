@@ -127,3 +127,15 @@ def test_streamlit_app_renders_examples_and_handles_errors() -> None:
     assert len(at.error) == 1
     assert "strictly greater than zero" in at.error[0].value
 
+
+def test_all_example_netlist_files_solve_with_both_methods(capsys) -> None:
+    examples_dir = Path(__file__).resolve().parent.parent / "examples"
+    cir_files = sorted(examples_dir.glob("*.cir"))
+    assert len(cir_files) == 4
+    for cir_file in cir_files:
+        rc = run_cli([str(cir_file), "--method", "both", "--steps"])
+        assert rc == 0, f"CLI failed on example {cir_file.name}"
+        out = capsys.readouterr().out
+        assert "PASS — Nodal and Mesh solutions agree!" in out
+
+

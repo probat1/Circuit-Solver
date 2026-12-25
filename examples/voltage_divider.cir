@@ -1,0 +1,7 @@
+* Classic DC Voltage Divider
+* Expected: V(1) = 12 V, V(2) = 8 V, I = 2 mA
+V1 1 0 12
+R1 1 2 2k
+R2 2 0 4k
+
+.MESH V1 R1 R2

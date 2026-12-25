@@ -1,0 +1,10 @@
+* Supermesh Circuit (4 A Current Source I1 shared between Mesh 1 and Mesh 2)
+* Expected: I_m1 = -1.5556 A (-14/9 A), I_m2 = 2.4444 A (22/9 A), V(2) = 29.3333 V (88/3 V)
+V1 1 0 20
+R1 1 2 6
+I1 0 2 4
+R2 2 3 10
+R3 3 0 2
+
+.MESH V1 R1 I1
+.MESH I1 R2 R3
