@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 import pytest
 
+from circuit_solver.errors import ValidationError
+from circuit_solver.mesh import parse_loops_text, solve_mesh
 from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
 
@@ -454,3 +456,125 @@ def test_nodal_solver_matches_hand_calculations(case: HandWorkedCircuit) -> None
     assert result.total_power_absorbed == pytest.approx(
         result.total_power_supplied, rel=1e-9, abs=1e-11
     )
+
+
+@pytest.mark.parametrize("case", HAND_WORKED_CIRCUITS, ids=lambda c: c.name)
+def test_mesh_solver_matches_hand_calculations_and_agrees_with_nodal(
+    case: HandWorkedCircuit,
+) -> None:
+    circuit = parse_netlist(case.netlist)
+    nodal_res = solve_nodal(circuit)
+    mesh_res = solve_mesh(circuit, loops=case.mesh_loops)
+
+    # 1. Mesh node voltages match hand calculations AND Nodal solver
+    assert set(mesh_res.node_voltages.keys()) == set(case.expected_node_voltages.keys())
+    for node, expected_v in case.expected_node_voltages.items():
+        assert mesh_res.node_voltages[node] == pytest.approx(
+            expected_v, rel=1e-9, abs=1e-11
+        ), f"Mesh V({node}) mismatch in {case.name}"
+        assert mesh_res.node_voltages[node] == pytest.approx(
+            nodal_res.node_voltages[node], rel=1e-9, abs=1e-11
+        )
+
+    # 2. Mesh branch currents and powers match hand calculations AND Nodal solver
+    for comp_name, expected_i in case.expected_branch_currents.items():
+        m_comp = mesh_res.component_results[comp_name]
+        n_comp = nodal_res.component_results[comp_name]
+        assert m_comp.current == pytest.approx(
+            expected_i, rel=1e-9, abs=1e-11
+        ), f"Mesh I({comp_name}) mismatch in {case.name}"
+        assert m_comp.current == pytest.approx(n_comp.current, rel=1e-9, abs=1e-11)
+        assert m_comp.power == pytest.approx(n_comp.power, rel=1e-9, abs=1e-11)
+
+    # 3. Total power balances to zero in Mesh solver too
+    assert mesh_res.power_balanced is True
+    assert mesh_res.net_power_sum == pytest.approx(0.0, abs=1e-9)
+    # Planar note is always included in mesh notes
+    assert any("planar" in note.lower() for note in mesh_res.notes)
+
+
+def test_invalid_mesh_loops_produce_plain_english_errors() -> None:
+    circuit = parse_netlist(
+        """
+        V1 1 0 10
+        R1 1 2 2k
+        R2 2 0 3k
+        R3 2 0 6k
+        """
+    )
+    # Missing loops
+    with pytest.raises(ValidationError, match=r"requires a list of ordered component loops"):
+        solve_mesh(circuit)
+
+    # Unknown component in loop
+    with pytest.raises(ValidationError, match=r"component 'R99' does not exist"):
+        solve_mesh(circuit, loops=[["V1", "R1", "R99"], ["R2", "R3"]])
+
+    # Duplicate component inside same loop
+    with pytest.raises(ValidationError, match=r"listed more than once"):
+        solve_mesh(circuit, loops=[["V1", "R1", "R2", "R1"], ["R2", "R3"]])
+
+    # Disconnected 2-component pair (not in parallel)
+    with pytest.raises(ValidationError, match=r"share both nodes"):
+        solve_mesh(circuit, loops=[["V1", "R2"], ["R1", "R3"]])
+
+    # Wrong count of loops (only 1 loop when B - N + 1 = 4 - 3 + 1 = 2)
+    with pytest.raises(ValidationError, match=r"requires B - N \+ 1 = 2"):
+        solve_mesh(circuit, loops=[["V1", "R1", "R2"]])
+
+    # Uncovered branch (R3 missing if duplicate loop given)
+    with pytest.raises(ValidationError, match=r"not included in any mesh loop"):
+        solve_mesh(circuit, loops=[["V1", "R1", "R2"], ["R2", "R1", "V1"]])
+
+    # 3-component non-connecting / broken loop on a bridge circuit
+    bridge_circuit = parse_netlist(
+        """
+        V1 1 0 12
+        R1 1 2 1k
+        R2 2 0 2k
+        R3 1 3 3k
+        R4 3 0 6k
+        R5 2 3 5k
+        """
+    )
+    with pytest.raises(ValidationError, match=r"do not connect consecutively"):
+        solve_mesh(
+            bridge_circuit,
+            loops=[
+                ["V1", "R5", "R2"],
+                ["R1", "R3", "R5"],
+                ["R5", "R4", "R2"],
+            ],
+        )
+    # Loop 1: V1-R1-R2, Loop 2: V1-R3-R4, Loop 3: R1-R2-R4-R3 (note R5 not covered -> uncovered error)
+    with pytest.raises(ValidationError, match=r"not included in any mesh loop"):
+        solve_mesh(
+            bridge_circuit,
+            loops=[
+                ["V1", "R1", "R2"],
+                ["V1", "R3", "R4"],
+                ["R1", "R2", "R4", "R3"],
+            ],
+        )
+
+    # All 5 components covered, yet the 4 loops are linearly dependent (Loop 3 = Loop 1 + Loop 2)!
+    parallel4 = parse_netlist(
+        """
+        V1 1 0 10
+        R1 1 0 100
+        R2 1 0 200
+        R3 1 0 300
+        R4 1 0 400
+        """
+    )
+    with pytest.raises(ValidationError, match=r"linearly dependent"):
+        solve_mesh(
+            parallel4,
+            loops=[["V1", "R1"], ["R1", "R2"], ["V1", "R2"], ["R3", "R4"]],
+        )
+
+
+def test_parse_loops_text_formats() -> None:
+    loops = parse_loops_text("Mesh 1: V1, R1, R2; Mesh 2: R2 R3 I1")
+    assert loops == [["V1", "R1", "R2"], ["R2", "R3", "I1"]]
+

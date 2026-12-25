@@ -7,6 +7,7 @@ from circuit_solver.errors import (
     ValidationError,
 )
 from circuit_solver.linear_algebra import gaussian_elimination
+from circuit_solver.mesh import parse_loops_text, solve_mesh
 from circuit_solver.models import (
     Circuit,
     Component,
@@ -32,8 +33,10 @@ __all__ = [
     "ValidationError",
     "format_with_unit",
     "gaussian_elimination",
+    "parse_loops_text",
     "parse_netlist",
     "parse_value",
+    "solve_mesh",
     "solve_nodal",
     "validate_circuit",
 ]
