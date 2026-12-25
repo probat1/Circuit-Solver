@@ -2,7 +2,9 @@
 
 **An exam-style Python circuit solver for DC and AC that reads a SPICE netlist, draws the circuit, and shows every KCL/KVL equation, matrix row operation, branch current, and power-balance check step by step.**
 
-![The web page solving a supermesh circuit step by step](docs/screenshot.png)
+**[Try the live demo](https://web-circuit-solver.streamlit.app/)** in your browser, with nothing to install. If it has been asleep, it can take a minute to wake up.
+
+[![The web page solving a supermesh circuit step by step](docs/screenshot.png)](https://web-circuit-solver.streamlit.app/)
 
 ---
 
