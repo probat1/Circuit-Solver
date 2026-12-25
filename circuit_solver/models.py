@@ -1,6 +1,7 @@
 """Data structures representing circuit components, equations, and solutions."""
 
 from dataclasses import dataclass, field
+import math
 
 
 @dataclass
@@ -30,6 +31,23 @@ class Component:
     control: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Sweep:
+    """A range of frequencies in Hz, from a line such as '.AC DEC 20 10 100k'."""
+
+    spacing: str  # "DEC" (points per decade), "OCT" (points per octave), or "LIN" (total)
+    points: int
+    start: float
+    stop: float
+
+    @property
+    def middle(self) -> float:
+        """The frequency used for the step-by-step solution if no other one is given."""
+        if self.spacing == "LIN":
+            return (self.start + self.stop) / 2
+        return math.sqrt(self.start * self.stop)
+
+
 @dataclass
 class Circuit:
     """A validated circuit ready to be solved by Nodal or Mesh analysis.
@@ -41,6 +59,7 @@ class Circuit:
     nodes: list[str]
     mesh_loops: list[list[str]] = field(default_factory=list)
     frequency: float | None = None
+    sweep: Sweep | None = None
 
     @property
     def non_ground_nodes(self) -> list[str]:
@@ -61,6 +80,7 @@ class EliminationStep:
     """One recorded step of hand-written Gaussian elimination."""
 
     description: str
+    column: int  # the pivot column this step works on, counted from 0
     augmented_matrix: list[list[float | complex]]
 
 

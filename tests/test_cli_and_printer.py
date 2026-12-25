@@ -133,7 +133,7 @@ def test_streamlit_app_renders_examples_and_handles_errors() -> None:
 def test_all_example_netlist_files_solve_with_both_methods(capsys) -> None:
     examples_dir = Path(__file__).resolve().parent.parent / "examples"
     cir_files = sorted(examples_dir.glob("*.cir"))
-    assert len(cir_files) == 7
+    assert len(cir_files) == 8
     for cir_file in cir_files:
         rc = run_cli([str(cir_file), "--method", "both", "--steps"])
         assert rc == 0, f"CLI failed on example {cir_file.name}"
@@ -214,3 +214,47 @@ def test_cli_reads_common_windows_encodings(
 
     assert run_cli(["-" if use_stdin else str(cir_file)]) == 0
     assert "V(1) = 10 V" in capsys.readouterr().out
+
+
+def _ladder(sections: int) -> str:
+    """A resistor ladder with `sections` + 2 unknowns."""
+    lines = ["V1 1 0 10"]
+    for n in range(1, sections + 1):
+        lines += [f"R{n}a {n} {n + 1} 1k", f"R{n}b {n + 1} 0 1k"]
+    return "\n".join(lines)
+
+
+def test_short_reports_keep_every_row_operation_but_fewer_matrices() -> None:
+    small, large = (solve_nodal(parse_netlist(_ladder(n))) for n in (2, 8))
+    for result, matrices in ((small, len(small.unknown_names)), (large, 2)):
+        short = format_solution_report(result)
+        full = format_solution_report(result, full_matrices=True)
+        steps = result.gaussian_result.steps
+        assert full.count("RHS (b)") == 1 + len(steps)
+        assert short.count("RHS (b)") <= matrices  # the first matrix, then one per column
+        for step in steps:
+            assert step.description.split(": ", 1)[1] in short
+    assert len(short.splitlines()) < len(full.splitlines()) / 2
+
+
+def test_streamlit_shows_diagram_bode_plot_and_every_matrix() -> None:
+    at = _app_in_mode("Nodal Analysis (MNA)")
+    assert not at.exception and len(at.get("image")) == 1
+    assert not at.get("vega_lite_chart")  # no Bode plot for a DC circuit
+
+    few = len(at.code)
+    at.checkbox[1].check().run()
+    assert len(at.code) > few
+
+    at.selectbox[0].select("AC: Band-Pass Filter (Bode Plot)").run()
+    assert not at.exception and not at.error
+    assert len(at.get("vega_lite_chart")) == 2
+    assert any("4.3 kHz, 5.891 kHz" in item.value for item in at.markdown)
+
+    # Markdown must not turn the * signs of a formula into italics
+    assert any(r"2\*pi\*f" in item.value for item in at.caption)
+
+    at.text_input[0].set_value("abc").run()
+    assert not at.exception and "abc" in at.error[0].value
+    at.text_input[0].set_value("100k").run()
+    assert not at.exception and "below the second one" in at.error[0].value

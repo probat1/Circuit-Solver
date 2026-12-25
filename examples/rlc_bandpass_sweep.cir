@@ -1,0 +1,8 @@
+* Series RLC band-pass filter with a frequency sweep for a Bode plot
+* Center frequency f0 = 1 / (2*pi*sqrt(L*C)) = 5.03 kHz, bandwidth R / (2*pi*L) = 1.59 kHz
+* Try: python -m circuit_solver examples/rlc_bandpass_sweep.cir --bode 3
+V1 1 0 AC 1
+L1 1 2 10mH
+C1 2 3 100nF
+R1 3 0 100
+.AC DEC 50 500 50k

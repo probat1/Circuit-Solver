@@ -75,6 +75,11 @@ def describe_branches(circuit: Circuit, branches: list[Branch]) -> list[str]:
             f"(w = 2*pi*f = {omega:.6g} rad/s). Voltages and currents are peak phasors, so "
             f"complex power is S = P + jQ = 1/2 * V * conjugate(I)."
         )
+        if circuit.sweep is not None and circuit.frequency == circuit.sweep.middle:
+            notes.append(
+                "This is the middle of the frequency sweep in the netlist. Add a line such as "
+                "'.AC 1k' to choose another frequency for these steps."
+            )
     for branch in branches:
         comp = branch.comp
         if comp.kind in ("L", "C") and branch.law == "Z":

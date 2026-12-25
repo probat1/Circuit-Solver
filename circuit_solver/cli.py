@@ -4,6 +4,8 @@ Usage examples:
     python -m circuit_solver examples/voltage_divider.cir --steps
     python -m circuit_solver examples/supermesh.cir --method mesh --steps
     python -m circuit_solver examples/rc_lowpass_ac.cir --steps
+    python -m circuit_solver examples/rc_lowpass_ac.cir --bode 2
+    python -m circuit_solver examples/supermesh.cir --diagram supermesh.svg
     python -m circuit_solver examples/wheatstone_bridge.cir --method both --save report.txt
 """
 
@@ -17,6 +19,8 @@ from circuit_solver.mesh import parse_loops_text, solve_mesh
 from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
 from circuit_solver.printer import format_comparison_report, format_solution_report
+from circuit_solver.schematic import render_schematic
+from circuit_solver.sweep import format_bode_report, solve_bode
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -56,6 +60,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Show step-by-step KCL/KVL equations, matrix, and Gaussian elimination.",
     )
     parser.add_argument(
+        "-f",
+        "--full-matrices",
+        action="store_true",
+        help="Like --steps, but print the whole matrix after every single row operation.",
+    )
+    parser.add_argument(
+        "-b",
+        "--bode",
+        default=None,
+        metavar="NODE",
+        help=(
+            "For AC circuits: add a table of the gain and phase of this node over a range of "
+            "frequencies. The range comes from a line such as '.AC DEC 20 10 100k', or else "
+            "covers two decades on each side of the .AC frequency."
+        ),
+    )
+    parser.add_argument(
+        "-d",
+        "--diagram",
+        default=None,
+        metavar="SVG_PATH",
+        help="Save a drawing of the circuit, with its node voltages, as an SVG file.",
+    )
+    parser.add_argument(
         "-o",
         "--save",
         default=None,
@@ -73,6 +101,14 @@ def _decode_netlist(raw: bytes) -> str:
         return raw.decode("utf-8-sig")  # plain UTF-8, with or without a byte order mark
     except UnicodeDecodeError:
         return raw.decode("cp1252", errors="replace")  # older Windows "ANSI" files
+
+
+def _save_text(path_text: str, content: str, what: str) -> None:
+    """Write a UTF-8 text file, creating its folder if needed, and say where it is."""
+    out_path = Path(path_text)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(content, encoding="utf-8")
+    print(f"Saved {what} to: {out_path}")
 
 
 def run_cli(argv: list[str] | None = None) -> int:
@@ -99,26 +135,28 @@ def run_cli(argv: list[str] | None = None) -> int:
         circuit = parse_netlist(netlist_text)
         explicit_loops = parse_loops_text(args.loops) if args.loops else None
 
+        show_steps = args.steps or args.full_matrices
         if args.method == "nodal":
             result = solve_nodal(circuit)
-            report = format_solution_report(result, show_steps=args.steps)
+            report = format_solution_report(result, show_steps, args.full_matrices)
         elif args.method == "mesh":
             result = solve_mesh(circuit, loops=explicit_loops)
-            report = format_solution_report(result, show_steps=args.steps)
+            report = format_solution_report(result, show_steps, args.full_matrices)
         else:
-            nodal_res = solve_nodal(circuit)
+            result = solve_nodal(circuit)
             mesh_res = solve_mesh(circuit, loops=explicit_loops)
             report = format_comparison_report(
-                nodal_res, mesh_res, show_steps=args.steps
+                result, mesh_res, show_steps, args.full_matrices
             )
+        if args.bode:
+            report += "\n" + format_bode_report(solve_bode(circuit, args.bode))
 
         print(report, end="")
 
         if args.save:
-            out_path = Path(args.save)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(report, encoding="utf-8")
-            print(f"Saved report to: {out_path}")
+            _save_text(args.save, report, "report")
+        if args.diagram:
+            _save_text(args.diagram, render_schematic(circuit, result), "diagram")
 
         return 0
 

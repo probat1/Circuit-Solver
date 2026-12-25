@@ -1,6 +1,8 @@
 """Exam-style step-by-step printer for Nodal (MNA) and Mesh solutions."""
 
-from circuit_solver.models import SolutionResult
+from itertools import groupby
+
+from circuit_solver.models import GaussianResult, SolutionResult
 from circuit_solver.units import format_number, format_with_unit
 
 
@@ -31,6 +33,39 @@ def format_augmented_matrix(
         lines.append(f"  [ {lhs}  |  {rhs} ]")
 
     return "\n".join(lines)
+
+
+# Above this many unknowns, the short report shows only the final matrix
+MAX_UNKNOWNS_WITH_MATRICES = 5
+
+
+def elimination_stages(
+    gauss: GaussianResult, full_matrices: bool = False
+) -> list[tuple[str, list[str], list[list[float | complex]] | None]]:
+    """Group the row operations for printing, as (title, operations, matrix after them).
+
+    With `full_matrices` every row operation is followed by its own matrix. Otherwise the
+    operations of each pivot column are grouped, as on an exam paper, and large systems
+    show only the final upper-triangular matrix (the matrix is None for the other stages).
+    """
+    if full_matrices:
+        return [
+            (f"Step {idx}", [step.description], step.augmented_matrix)
+            for idx, step in enumerate(gauss.steps, start=1)
+        ]
+    stages = []
+    for column, group in groupby(gauss.steps, key=lambda step: step.column):
+        steps = list(group)
+        # The title already names the column, so drop it from the text of each operation
+        operations = [step.description.split(": ", 1)[1] for step in steps]
+        stages.append((f"Column {column + 1}", operations, steps[-1].augmented_matrix))
+    if len(gauss.solution) > MAX_UNKNOWNS_WITH_MATRICES:
+        last = len(stages) - 1
+        stages = [
+            (title, operations, matrix if idx == last else None)
+            for idx, (title, operations, matrix) in enumerate(stages)
+        ]
+    return stages
 
 
 def _unit_for_unknown(name: str) -> str:
@@ -69,8 +104,13 @@ def format_net_power(result: SolutionResult) -> str:
     return text
 
 
-def format_solution_report(result: SolutionResult, show_steps: bool = True) -> str:
-    """Format a complete exam-style report for a solved circuit."""
+def format_solution_report(
+    result: SolutionResult, show_steps: bool = True, full_matrices: bool = False
+) -> str:
+    """Format a complete exam-style report for a solved circuit.
+
+    `full_matrices` prints the matrix after every row operation (see elimination_stages).
+    """
     lines: list[str] = []
     banner = "=" * 72
     lines.append(banner)
@@ -108,14 +148,16 @@ def format_solution_report(result: SolutionResult, show_steps: bool = True) -> s
         if not result.gaussian_result.steps:
             lines.append("  Matrix is already upper-triangular (no row operations needed).")
         else:
-            for s_idx, step in enumerate(result.gaussian_result.steps, start=1):
-                lines.append(f"  Step 4.{s_idx}: {step.description}")
-                lines.append(
-                    format_augmented_matrix(
-                        step.augmented_matrix,
-                        result.unknown_names,
-                    )
-                )
+            for title, operations, matrix in elimination_stages(
+                result.gaussian_result, full_matrices
+            ):
+                if len(operations) == 1:
+                    lines.append(f"  {title}: {operations[0]}")
+                else:
+                    lines.append(f"  {title}:")
+                    lines.extend(f"    {operation}" for operation in operations)
+                if matrix is not None:
+                    lines.append(format_augmented_matrix(matrix, result.unknown_names))
                 lines.append("")
 
         lines.append("  Back-Substitution:")
@@ -215,11 +257,12 @@ def format_comparison_report(
     nodal_result: SolutionResult,
     mesh_result: SolutionResult,
     show_steps: bool = True,
+    full_matrices: bool = False,
 ) -> str:
     """Format both Nodal and Mesh reports plus an agreement verification summary."""
     parts = [
-        format_solution_report(nodal_result, show_steps=show_steps),
-        format_solution_report(mesh_result, show_steps=show_steps),
+        format_solution_report(nodal_result, show_steps, full_matrices),
+        format_solution_report(mesh_result, show_steps, full_matrices),
     ]
 
     agrees, max_v_diff, max_i_diff = compare_solutions(nodal_result, mesh_result)

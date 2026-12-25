@@ -6,7 +6,7 @@ import math
 
 from circuit_solver.branches import build_branches
 from circuit_solver.errors import ParseError, ValidationError
-from circuit_solver.models import Circuit, Component
+from circuit_solver.models import Circuit, Component, Sweep
 from circuit_solver.units import format_with_unit, parse_value
 
 VALUE_UNITS = {"R": "Ohm", "C": "F", "L": "H", "V": "V", "I": "A"}
@@ -65,26 +65,40 @@ def _parse_source(tokens: list[str], unit: str) -> tuple[float, complex | None]:
     return dc_value, cmath.rect(magnitude, math.radians(degrees))
 
 
-def _parse_frequency(tokens: list[str], line_number: int) -> float:
-    """Parse '.AC 50' or the SPICE single-point form '.AC LIN 1 50 50'."""
+def _parse_ac_line(tokens: list[str], line_number: int) -> float | Sweep:
+    """Parse one frequency ('.AC 50') or a sweep ('.AC DEC 20 10 100k')."""
     args = tokens[1:]
-    if len(args) == 4 and args[0].upper() in ("LIN", "DEC", "OCT") and args[2] == args[3]:
-        args = args[2:3]
-    if len(args) != 1:
+    is_sweep = len(args) == 4 and args[0].upper() in ("LIN", "DEC", "OCT")
+    if len(args) != 1 and not is_sweep:
         raise ParseError(
-            "Only a single frequency is supported, for example '.AC 50' or '.AC LIN 1 50 50'.",
+            "Write one frequency, for example '.AC 50', or a sweep, for example "
+            "'.AC DEC 20 10 100k' (20 points per decade from 10 Hz to 100 kHz).",
             line_number=line_number,
         )
     try:
-        frequency = parse_value(args[0], "Hz")
+        frequencies = [parse_value(arg, "Hz") for arg in (args[2:] if is_sweep else args)]
     except ValueError as exc:
         raise ParseError(str(exc), line_number=line_number) from exc
-    if frequency <= 0.0:
+    if min(frequencies) <= 0.0:
         raise ParseError(
             "The AC frequency must be greater than zero. Remove the .AC line for DC analysis.",
             line_number=line_number,
         )
-    return frequency
+    if len(set(frequencies)) == 1:
+        return frequencies[0]
+
+    if frequencies[0] > frequencies[1]:
+        raise ParseError(
+            "The sweep must go from the lower frequency to the higher one.",
+            line_number=line_number,
+        )
+    if not (args[1].isascii() and args[1].isdigit()) or int(args[1]) < 1:
+        raise ParseError(
+            f"The number of points in a sweep must be a whole number of 1 or more, "
+            f"but got '{args[1]}'.",
+            line_number=line_number,
+        )
+    return Sweep(args[0].upper(), int(args[1]), frequencies[0], frequencies[1])
 
 
 def parse_netlist(text: str) -> Circuit:
@@ -97,6 +111,7 @@ def parse_netlist(text: str) -> Circuit:
       - E, G:     <Name> <Node1> <Node2> <Ctrl+> <Ctrl-> <Gain>
       - F, H:     <Name> <Node1> <Node2> <VSource> <Gain>
       - .AC <Frequency>: switch from DC to AC (phasor) analysis
+      - .AC DEC|OCT|LIN <Points> <Start> <Stop>: frequency range for a Bode plot
       - .MESH <Comp1> <Comp2> ...: optional mesh loop
       - .END: ignore everything after this line
       - Comments starting with '*', '#', or ';' and blank lines are ignored.
@@ -107,6 +122,7 @@ def parse_netlist(text: str) -> Circuit:
     components: list[Component] = []
     mesh_loops: list[list[str]] = []
     frequency: float | None = None
+    sweep: Sweep | None = None
     seen_names: dict[str, int] = {}  # UPPERCASE name -> line number
     node_spelling: dict[str, str] = {}  # UPPERCASE node -> first spelling seen
 
@@ -124,7 +140,11 @@ def parse_netlist(text: str) -> Circuit:
         if first_upper in IGNORED_DIRECTIVES:
             continue
         if first_upper == ".AC":
-            frequency = _parse_frequency(tokens, index)
+            parsed = _parse_ac_line(tokens, index)
+            if isinstance(parsed, Sweep):
+                sweep = parsed
+            else:
+                frequency = parsed
             continue
 
         # Optional .MESH or LOOP line for specifying mesh loops inside a netlist file
@@ -228,11 +248,15 @@ def parse_netlist(text: str) -> Circuit:
     if not components:
         raise ParseError("Netlist is empty. Add at least one circuit component.")
 
+    if frequency is None and sweep is not None:
+        frequency = sweep.middle
+
     circuit = Circuit(
         components=components,
         nodes=_sort_node_names(set(node_spelling.values())),
         mesh_loops=mesh_loops,
         frequency=frequency,
+        sweep=sweep,
     )
     _resolve_controls(circuit, node_spelling)
     _check_ac_values(circuit)

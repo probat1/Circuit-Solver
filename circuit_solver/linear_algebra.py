@@ -93,6 +93,7 @@ def gaussian_elimination(
                         f"Pivot column {col + 1}: swap R{col + 1} <-> R{pivot_row + 1} "
                         f"(largest pivot = {format_number(aug[col][col])})"
                     ),
+                    column=col,
                     augmented_matrix=_copy_matrix(aug),
                 )
             )
@@ -116,6 +117,7 @@ def gaussian_elimination(
                         f"Eliminate column {col + 1} in R{row + 1}: "
                         f"R{row + 1} <- R{row + 1} - ({format_number(factor)}) * R{col + 1}"
                     ),
+                    column=col,
                     augmented_matrix=_copy_matrix(aug),
                 )
             )

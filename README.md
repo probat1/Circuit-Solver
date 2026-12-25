@@ -1,6 +1,6 @@
 # circuit-solver
 
-**An exam-style Python circuit solver for DC and AC that reads a SPICE netlist and shows every KCL/KVL equation, matrix row operation, branch current, and power-balance check step by step.**
+**An exam-style Python circuit solver for DC and AC that reads a SPICE netlist, draws the circuit, and shows every KCL/KVL equation, matrix row operation, branch current, and power-balance check step by step.**
 
 ![The web page solving a supermesh circuit step by step](docs/screenshot.png)
 
@@ -29,10 +29,16 @@ python -m circuit_solver examples/supermesh.cir --method mesh --steps --save rep
 # 5. Solve an AC circuit
 python -m circuit_solver examples/series_rlc_ac.cir --method both --steps
 
-# 6. Launch the interactive Streamlit web page
+# 6. Print the frequency response (Bode data) of node 3
+python -m circuit_solver examples/rlc_bandpass_sweep.cir --bode 3
+
+# 7. Save a drawing of the circuit
+python -m circuit_solver examples/supermesh.cir --diagram supermesh.svg
+
+# 8. Launch the interactive Streamlit web page
 streamlit run app.py
 
-# 7. Run the full pytest test suite
+# 9. Run the full pytest test suite
 pytest -v
 ```
 
@@ -64,6 +70,7 @@ Each component is written on its own line in SPICE-style format:
   To sense the current in a branch that has no voltage source, add a `0 V` source in series.
 - **Source values** can be written `10`, `DC 10`, or `AC 10 30` (peak value, then phase in degrees). Units are optional: `10V`, `2kohm`, `1mA`, `10uF`.
 - **AC analysis**: add a line with the frequency, such as `.AC 50`. The single-point SPICE form `.AC LIN 1 50 50` also works.
+- **Frequency sweep**: `.AC DEC 20 10 100k` means 20 points per decade from 10 Hz to 100 kHz (`OCT` is per octave, `LIN` is the total number of points). The step-by-step solution uses the middle of the sweep, unless you also give one frequency such as `.AC 1k`.
 - **`.END`** stops reading, and `.OP` is accepted and ignored.
 - **Engineering suffixes** (case-insensitive):
   | Suffix | Multiplier | Meaning |
@@ -153,14 +160,24 @@ Standard Nodal Analysis struggles with voltage sources because an ideal voltage 
 ### AC Analysis (`circuit_solver/branches.py`)
 At a frequency `f`, every resistor, inductor, and capacitor becomes an impedance: `Z = R`, `Z = jwL`, and `Z = 1/(jwC)`, with `w = 2*pi*f`. The same KCL and KVL equations are then solved with complex numbers. Voltages and currents are **peak** phasors, so the complex power is `S = P + jQ = 1/2 * V * conjugate(I)`, and both `P` and `Q` must balance to zero.
 
+### Frequency Response (`circuit_solver/sweep.py`)
+![Bode plot of a band-pass filter](docs/bode-plot.png)
+
+The circuit is solved again at many frequencies. The gain in decibels is `20 * log10(|V(output) / V(source)|)`. The highest gain and the cutoff frequencies (3 dB below it) are then found by searching between the plotted points, so they are more precise than the spacing of the points.
+
+### Circuit Diagrams (`circuit_solver/schematic.py`)
+Ground is drawn along the bottom and the other nodes along the top. The nodes are ordered so that few wires cross. Wires join only where there is a dot. The tests read the drawings back and check that they show the same circuit as the netlist.
+
 ### Hand-Written Gaussian Elimination (`circuit_solver/linear_algebra.py`)
 All `A * x = b` linear systems are solved by pure-Python Gaussian elimination with **partial pivoting** (swapping in the row with the largest absolute pivot value in each column to prevent division by zero on MNA voltage-source rows and minimize floating-point error). `numpy` is **never** imported inside `circuit_solver/` — it is only used in `tests/` to double-check our hand-written solver.
+
+Row operations are grouped by pivot column, with one matrix per column. Systems with more than 5 unknowns show only the first and the final matrix. Use `--full-matrices` (or tick **Show Every Matrix** on the web page) to print the matrix after every row operation.
 
 ---
 
 ## Limitations
 
-- **Linear steady state only**: DC, or AC at one frequency at a time. There is no transient (time-domain) analysis, no frequency sweep, and no diodes, transistors, or coupled inductors.
+- **Linear steady state only**: DC and AC. There is no transient (time-domain) analysis, and there are no diodes, transistors, or coupled inductors.
 - **Planar Requirement for Mesh Analysis**: Non-planar graphs (like `K_{3,3}` or `K_5`) have no planar window-pane meshes; use `--method nodal` for non-planar circuits.
 - **Ideal Source Conflicts**: Parallel ideal voltage sources or pure current-source cutsets without a voltage reference path to ground have no unique physical solution and are rejected with a plain-English error message.
 
@@ -172,9 +189,9 @@ All `A * x = b` linear systems are solved by pure-Python Gaussian elimination wi
 - [x] **Capacitors and inductors** in DC steady state and AC.
 - [x] **AC phasor analysis** with complex power.
 - [x] **Automatic mesh detection** for planar circuits.
+- [x] **Frequency sweeps** with Bode plots.
+- [x] **Circuit diagrams** drawn from the netlist.
 - [ ] **Transient analysis** of capacitors and inductors.
-- [ ] **Frequency sweeps** with Bode plots.
-- [ ] **Circuit Schematic Renderer**: Automatic clean SVG diagram generation alongside the solved report.
 
 ---
 

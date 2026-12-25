@@ -4,22 +4,34 @@ Run with:
     streamlit run app.py
 """
 
+import re
+
+import altair as alt
 import streamlit as st
 
 from circuit_solver.errors import CircuitError
 from circuit_solver.mesh import parse_loops_text, solve_mesh
-from circuit_solver.models import SolutionResult
+from circuit_solver.models import Circuit, SolutionResult, Sweep
 from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
 from circuit_solver.printer import (
     compare_solutions,
     component_table,
+    elimination_stages,
     format_augmented_matrix,
     format_comparison_report,
     format_net_power,
     format_solution_report,
 )
-from circuit_solver.units import format_with_unit
+from circuit_solver.schematic import render_schematic
+from circuit_solver.sweep import (
+    BodeResult,
+    default_sweep,
+    describe_bode,
+    format_bode_report,
+    solve_bode,
+)
+from circuit_solver.units import format_with_unit, parse_value
 
 EXAMPLE_CIRCUITS: dict[str, str] = {
     "Mixed V & I Source (Exam Starter)": (
@@ -54,10 +66,112 @@ EXAMPLE_CIRCUITS: dict[str, str] = {
         "* 50 Hz supply, 10 V peak\n"
         "V1 1 0 AC 10\nR1 1 2 100\nL1 2 3 500mH\nC1 3 0 10uF\n.AC 50"
     ),
+    "AC: Band-Pass Filter (Bode Plot)": (
+        "* Series RLC band-pass filter centered at 5.03 kHz\n"
+        "V1 1 0 AC 1\nL1 1 2 10mH\nC1 2 3 100nF\nR1 3 0 100\n.AC DEC 50 500 50k"
+    ),
 }
 
+BODE_COLOR = "#338ced"  # readable on both the light and the dark theme
 
-def _render_single_result(result: SolutionResult, show_steps: bool) -> None:
+
+def _plain(text: str) -> str:
+    """Escape Markdown symbols, so that 2*pi*f is not shown as 2pif in italics."""
+    return re.sub(r"([\\`*_\[\]$~:#])", r"\\\1", text)
+
+
+def _bode_chart(rows: list[dict], field: str, title: str, cutoffs: list[float]) -> alt.LayerChart:
+    """Draw one curve against frequency, with a crosshair and dashed lines at the cutoffs."""
+    x = alt.X(
+        "Frequency (Hz):Q",
+        scale=alt.Scale(type="log", nice=False),
+        axis=alt.Axis(format="~s", grid=True, tickCount=8),
+    )
+    y = alt.Y(
+        f"{field}:Q",
+        title=title,
+        scale=alt.Scale(zero=False),
+        axis=alt.Axis(minExtent=45),  # the same width in both charts, so they line up
+    )
+    data = alt.Data(values=rows)
+    nearest = alt.selection_point(
+        nearest=True, on="pointermove", fields=["Frequency (Hz)"], empty=False
+    )
+    curve = alt.Chart(data).mark_line(color=BODE_COLOR, strokeWidth=2).encode(x=x, y=y)
+    marker = (
+        alt.Chart(data)
+        .mark_circle(color=BODE_COLOR, size=80)
+        .encode(x=x, y=y, opacity=alt.condition(nearest, alt.value(1), alt.value(0)))
+    )
+    crosshair = (
+        alt.Chart(data)
+        .mark_rule(color="#8a8a8a")
+        .encode(
+            x=x,
+            opacity=alt.condition(nearest, alt.value(0.7), alt.value(0)),
+            tooltip=[
+                alt.Tooltip("Frequency (Hz):Q", format=".4s"),
+                alt.Tooltip("Gain (dB):Q", format=".2f"),
+                alt.Tooltip("Phase (degrees):Q", format=".2f"),
+            ],
+        )
+        .add_params(nearest)
+    )
+    cutoff_lines = (
+        alt.Chart(alt.Data(values=[{"Frequency (Hz)": f} for f in cutoffs]))
+        .mark_rule(color="#8a8a8a", strokeDash=[5, 4])
+        .encode(x=x)
+    )
+    return alt.layer(cutoff_lines, curve, crosshair, marker).properties(height=230)
+
+
+def _render_bode(circuit: Circuit) -> BodeResult | None:
+    """Show the controls and plots of the frequency response, and return its data."""
+    st.subheader("Frequency Response (Bode Plot)")
+    sweep = default_sweep(circuit)
+    nodes = circuit.non_ground_nodes
+    col_node, col_start, col_stop = st.columns(3)
+    with col_node:
+        output = st.selectbox("Output node", options=nodes, index=len(nodes) - 1)
+    with col_start:
+        start_text = st.text_input("From frequency", value=f"{sweep.start:g}")
+    with col_stop:
+        stop_text = st.text_input("To frequency", value=f"{sweep.stop:g}")
+
+    try:
+        start, stop = parse_value(start_text, "Hz"), parse_value(stop_text, "Hz")
+    except ValueError as err:
+        st.error(str(err))
+        return None
+    if not 0 < start < stop:
+        st.error("The first frequency must be above zero and below the second one.")
+        return None
+
+    try:
+        bode = solve_bode(circuit, output, Sweep(sweep.spacing, sweep.points, start, stop))
+    except CircuitError as err:
+        st.error(f"Circuit Error: {err}")
+        return None
+
+    rows = [
+        {"Frequency (Hz)": p.frequency, "Gain (dB)": p.gain_db, "Phase (degrees)": p.phase}
+        for p in bode.points
+    ]
+    st.markdown("  \n".join(f"• {_plain(text)}" for text in describe_bode(bode)))
+    st.markdown(f"**Gain of {_plain(bode.label)}**")
+    st.altair_chart(_bode_chart(rows, "Gain (dB)", "Gain (dB)", bode.cutoffs))
+    st.markdown(f"**Phase of {_plain(bode.label)}**")
+    st.altair_chart(_bode_chart(rows, "Phase (degrees)", "Phase (degrees)", bode.cutoffs))
+    if bode.cutoffs:
+        st.caption("The dashed lines mark the cutoff frequencies.")
+    with st.expander("Show the numbers"):
+        st.dataframe(rows)
+    return bode
+
+
+def _render_single_result(
+    result: SolutionResult, show_steps: bool, full_matrices: bool
+) -> None:
     """Display one SolutionResult cleanly in Streamlit."""
     st.subheader(result.method)
 
@@ -65,7 +179,7 @@ def _render_single_result(result: SolutionResult, show_steps: bool) -> None:
     if show_steps:
         with st.expander("Step 1 & 2: Sign Rules & KCL / KVL Equations", expanded=True):
             for note in result.notes:
-                st.caption(f"• {note}")
+                st.caption(f"• {_plain(note)}")
             for idx, eq in enumerate(result.equations, start=1):
                 st.code(f"({idx}) {eq}", language="text")
 
@@ -81,14 +195,13 @@ def _render_single_result(result: SolutionResult, show_steps: bool) -> None:
             )
             if not result.gaussian_result.steps:
                 st.text("Matrix is already upper-triangular.")
-            else:
-                for idx, step in enumerate(result.gaussian_result.steps, start=1):
-                    st.text(f"Step {idx}: {step.description}")
+            for title, operations, matrix in elimination_stages(
+                result.gaussian_result, full_matrices
+            ):
+                st.text(f"{title}: " + "\n".join(operations))
+                if matrix is not None:
                     st.code(
-                        format_augmented_matrix(
-                            step.augmented_matrix,
-                            result.unknown_names,
-                        ),
+                        format_augmented_matrix(matrix, result.unknown_names),
                         language="text",
                     )
             st.text("Back-Substitution:")
@@ -142,7 +255,7 @@ def main() -> None:
         "• **Current source (`I`)**: Current flows from `Node1` to `Node2` inside the source.  \n"
         "• **Controlled sources**: `E`/`G` + two nodes, two controlling nodes, gain. "
         "`F`/`H` + two nodes, controlling V source, gain.  \n"
-        "• **AC**: add a line `.AC 50` for the frequency, and give sources a peak value and "
+        "• **AC**: add a line `.AC 50` for the frequency (or `.AC DEC 20 10 100k` for a sweep), and give sources a peak value and "
         "phase, such as `V1 1 0 AC 10 30`. Capacitors `C` and inductors `L` are supported.  \n"
         "• **Mesh Analysis note**: Only valid for **planar** circuits (no crossing wires). "
         "The meshes are found for you."
@@ -178,51 +291,56 @@ def main() -> None:
         )
     with ctrl3:
         show_steps = st.checkbox("Show Exam Steps", value=True)
+        full_matrices = st.checkbox(
+            "Show Every Matrix",
+            value=False,
+            disabled=not show_steps,
+            help="Print the whole matrix after every single row operation.",
+        )
 
     needs_mesh = method in ("Mesh Analysis", "Compare Both (Nodal & Mesh)")
-    if needs_mesh:
-        in_col1, in_col2 = st.columns([2, 1])
-        with in_col1:
-            netlist_text = st.text_area(
-                "SPICE-Style Netlist", key="netlist_box", height=180
-            )
-        with in_col2:
+    input_col, diagram_col = st.columns([2, 3])
+    with input_col:
+        netlist_text = st.text_area("SPICE-Style Netlist", key="netlist_box", height=220)
+        if needs_mesh:
             loops_text = st.text_area(
                 "Mesh Loops (optional, one per line)",
                 key="loops_box",
                 placeholder="Leave empty to find the meshes automatically,\n"
                 "or list your own, for example:\nV1 R1 R2\nR2 I1",
-                height=180,
+                height=120,
             )
-    else:
-        netlist_text = st.text_area(
-            "SPICE-Style Netlist", key="netlist_box", height=180
-        )
-        # Streamlit forgets a widget's value while the widget is hidden, so store it
-        # again on every run to keep the user's own loops for when they switch back.
-        loops_text = st.session_state.get("loops_box", "")
-        st.session_state["loops_box"] = loops_text
+        else:
+            # Streamlit forgets a widget's value while the widget is hidden, so store it
+            # again on every run to keep the user's own loops for when they switch back.
+            loops_text = st.session_state.get("loops_box", "")
+            st.session_state["loops_box"] = loops_text
 
     try:
         circuit = parse_netlist(netlist_text)
         parsed_loops = parse_loops_text(loops_text) if loops_text.strip() else None
 
-        if method == "Nodal Analysis (MNA)":
-            nodal_res = solve_nodal(circuit)
-            _render_single_result(nodal_res, show_steps=show_steps)
-            report_text = format_solution_report(nodal_res, show_steps=show_steps)
-        elif method == "Mesh Analysis":
-            mesh_res = solve_mesh(circuit, loops=parsed_loops)
-            _render_single_result(mesh_res, show_steps=show_steps)
-            report_text = format_solution_report(mesh_res, show_steps=show_steps)
+        with diagram_col:
+            st.markdown("**Circuit Diagram**")
+            diagram_area = st.empty()
+            # Shown before solving, so the drawing is there even if the circuit has no solution
+            diagram_area.image(render_schematic(circuit))
+
+        if method == "Mesh Analysis":
+            result = solve_mesh(circuit, loops=parsed_loops)
         else:
-            nodal_res = solve_nodal(circuit)
-            mesh_res = solve_mesh(circuit, loops=parsed_loops)
-            _render_single_result(nodal_res, show_steps=show_steps)
+            result = solve_nodal(circuit)
+        diagram = render_schematic(circuit, result)
+        diagram_area.image(diagram)
+        _render_single_result(result, show_steps, full_matrices)
+        report_text = format_solution_report(result, show_steps, full_matrices)
+
+        if method == "Compare Both (Nodal & Mesh)":
+            nodal_res, mesh_res = result, solve_mesh(circuit, loops=parsed_loops)
             st.divider()
-            _render_single_result(mesh_res, show_steps=show_steps)
+            _render_single_result(mesh_res, show_steps, full_matrices)
             report_text = format_comparison_report(
-                nodal_res, mesh_res, show_steps=show_steps
+                nodal_res, mesh_res, show_steps, full_matrices
             )
             agrees, max_v_diff, max_i_diff = compare_solutions(nodal_res, mesh_res)
             if agrees:
@@ -234,11 +352,23 @@ def main() -> None:
                     "This can happen when resistor values are extremely far apart."
                 )
 
+        if circuit.frequency is not None:
+            st.divider()
+            bode = _render_bode(circuit)
+            if bode is not None:
+                report_text += "\n" + format_bode_report(bode)
+
         st.download_button(
             label="Download Full Report (.txt)",
             data=report_text,
             file_name="circuit_solution_report.txt",
             mime="text/plain",
+        )
+        st.download_button(
+            label="Download Diagram (.svg)",
+            data=diagram,
+            file_name="circuit_diagram.svg",
+            mime="image/svg+xml",
         )
 
     except CircuitError as err:
