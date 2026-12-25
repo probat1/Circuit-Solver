@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "circuit-solver"
+version = "0.1.0"
+description = "Exam-style step-by-step DC resistive circuit solver using Nodal (MNA) and Mesh analysis."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ECE Student" }]
+dependencies = [
+    "streamlit>=1.30.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "numpy>=1.26.0",
+]
+
+[project.scripts]
+circuit-solver = "circuit_solver.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["circuit_solver*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
