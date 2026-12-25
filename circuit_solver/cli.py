@@ -3,6 +3,7 @@
 Usage examples:
     python -m circuit_solver examples/voltage_divider.cir --steps
     python -m circuit_solver examples/supermesh.cir --method mesh --steps
+    python -m circuit_solver examples/rc_lowpass_ac.cir --steps
     python -m circuit_solver examples/wheatstone_bridge.cir --method both --save report.txt
 """
 
@@ -23,7 +24,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="circuit-solver",
         description=(
-            "Solve DC resistive circuits step-by-step like an ECE exam paper "
+            "Solve DC and AC circuits step-by-step like an ECE exam paper "
             "using Modified Nodal Analysis (MNA) or Mesh Analysis."
         ),
     )
@@ -44,7 +45,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Ordered mesh loops separated by ';', e.g. \"V1 R1 R2; R2 R3 I1\". "
-            "If omitted, .MESH lines inside the netlist file are used."
+            "If omitted, .MESH lines in the netlist are used, or else the meshes "
+            "are found automatically."
         ),
     )
     parser.add_argument(

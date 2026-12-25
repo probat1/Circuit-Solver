@@ -1,0 +1,8 @@
+* Series RLC circuit at 50 Hz, 10 V peak
+* Expected: Z = 100 + j(157.080 - 318.310) = 100 - j161.230 Ohm, I = 52.708 mA at 58.19 degrees
+V1 1 0 AC 10
+R1 1 2 100
+L1 2 3 500mH
+C1 3 0 10uF
+.AC 50
+.end

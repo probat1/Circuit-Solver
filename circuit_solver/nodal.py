@@ -1,207 +1,167 @@
-"""Modified Nodal Analysis (MNA) solver for DC resistive circuits.
+"""Modified Nodal Analysis (MNA) solver for DC and AC circuits.
 
 How Modified Nodal Analysis works (Viva summary):
   1. Node '0' is the ground reference: V(0) = 0 V.
   2. For every non-ground node (N - 1 nodes), we assign an unknown node voltage V(n).
   3. Because the current through an ideal voltage source cannot be written directly
-     from Ohm's Law, we also add one unknown branch current I(Vk) for each independent
-     voltage source Vk (defined flowing from its '+' node1 to its '-' node2).
+     from Ohm's Law, we also add one unknown branch current I(Vk) for each voltage
+     source Vk (defined flowing from its '+' node1 to its '-' node2).
   4. We write:
        - (N - 1) KCL equations: sum of currents LEAVING each non-ground node = 0.
        - K voltage constraint equations: V(n_pos) - V(n_neg) = V_source.
          (When both terminals are non-ground nodes, this represents a Supernode.)
-  5. We solve the linear system A * x = b using hand-written Gaussian elimination,
-     then compute every branch current, power P = V * I, and verify sum(P) = 0.
+  5. A controlled source is written the same way, but its value is gain * (controlling
+     voltage or current), so it adds entries to the matrix A instead of to b.
+  6. We solve the linear system A * x = b using hand-written Gaussian elimination,
+     then compute every branch current and power, and verify sum(P) = 0.
 """
 
+from circuit_solver.branches import (
+    Branch,
+    build_branches,
+    build_power_and_component_results,
+    clean_dust,
+    describe_branches,
+    gain_term,
+)
 from circuit_solver.linear_algebra import gaussian_elimination
-from circuit_solver.models import Circuit, ComponentResult, SolutionResult
-from circuit_solver.units import format_with_unit
+from circuit_solver.models import Circuit, SolutionResult
+from circuit_solver.units import format_with_unit, join_terms, signed_amount
 
 
-def build_power_and_component_results(
-    circuit: Circuit,
-    node_voltages: dict[str, float],
-    branch_currents: dict[str, float],
-    power_tolerance: float = 1e-7,
-) -> tuple[dict[str, ComponentResult], float, float, float, bool]:
-    """Compute voltage drop, current, and power for every component using Passive Sign Convention.
-
-    Passive Sign Convention:
-      - voltage_drop = V(node1) - V(node2)
-      - current      = current flowing from node1 to node2 through the component
-      - power        = voltage_drop * current
-        * power > 0 : component ABSORBS (dissipates) power
-        * power < 0 : component SUPPLIES (delivers) power
-      - By Tellegen's Theorem / conservation of energy, sum(power) == 0.
-    """
-    comp_results: dict[str, ComponentResult] = {}
-    absorbed = 0.0
-    supplied = 0.0
-    net_sum = 0.0
-
-    for comp in circuit.components:
-        v_drop = node_voltages[comp.node1] - node_voltages[comp.node2]
-        curr = branch_currents[comp.name]
-        if abs(v_drop) < 1e-15:
-            v_drop = 0.0
-        if abs(curr) < 1e-15:
-            curr = 0.0
-        power = v_drop * curr
-        if abs(power) < 1e-15:
-            power = 0.0
-
-        comp_results[comp.name] = ComponentResult(
-            name=comp.name,
-            kind=comp.kind,
-            node1=comp.node1,
-            node2=comp.node2,
-            voltage_drop=v_drop,
-            current=curr,
-            power=power,
-        )
-
-        net_sum += power
-        if power > 0.0:
-            absorbed += power
-        elif power < 0.0:
-            supplied += abs(power)
-
-    # Scale tolerance slightly for high-power circuits while staying strict
-    scale = max(1.0, absorbed, supplied)
-    is_balanced = abs(net_sum) <= power_tolerance * scale
-    return comp_results, absorbed, supplied, net_sum, is_balanced
+def _voltage_text(node1: str, node2: str) -> str:
+    """Write V(node1) - V(node2), leaving out ground."""
+    return join_terms([(sign, f"V({n})") for sign, n in ((1, node1), (-1, node2)) if n != "0"])
 
 
 def solve_nodal(circuit: Circuit) -> SolutionResult:
-    """Solve a validated DC circuit step-by-step using Modified Nodal Analysis (MNA)."""
+    """Solve a validated circuit step-by-step using Modified Nodal Analysis (MNA)."""
+    branches = build_branches(circuit)
+    voltage_branches = [b for b in branches if b.law == "V"]
     non_ground = circuit.non_ground_nodes
-    voltage_sources = [c for c in circuit.components if c.kind == "V"]
-
     num_nodes = len(non_ground)
-    num_vsources = len(voltage_sources)
-    size = num_nodes + num_vsources
+    size = num_nodes + len(voltage_branches)
 
     node_index = {node: idx for idx, node in enumerate(non_ground)}
-    vsrc_index = {
-        comp.name: num_nodes + idx for idx, comp in enumerate(voltage_sources)
-    }
-
+    current_index = {b.comp.name: num_nodes + idx for idx, b in enumerate(voltage_branches)}
     unknown_names = [f"V({node})" for node in non_ground] + [
-        f"I({comp.name})" for comp in voltage_sources
+        f"I({b.comp.name})" for b in voltage_branches
     ]
 
     # Initialize A (size x size) and b (size) with zeros
-    matrix_a: list[list[float]] = [[0.0 for _ in range(size)] for _ in range(size)]
-    vector_b: list[float] = [0.0 for _ in range(size)]
+    zero = 0.0 if circuit.frequency is None else 0j
+    matrix_a: list[list[float | complex]] = [[zero] * size for _ in range(size)]
+    vector_b: list[float | complex] = [zero] * size
+
+    def add_voltage(row: int, node1: str, node2: str, factor: float | complex) -> None:
+        """Add factor * (V(node1) - V(node2)) to the left side of an equation."""
+        if node1 != "0":
+            matrix_a[row][node_index[node1]] += factor
+        if node2 != "0":
+            matrix_a[row][node_index[node2]] -= factor
+
+    def add_control(row: int, branch: Branch, factor: float) -> None:
+        """Add factor * (controlling voltage or current) to the left side of an equation."""
+        control = branch.comp.control
+        if len(control) == 2:
+            add_voltage(row, control[0], control[1], factor)
+        else:
+            matrix_a[row][current_index[control[0]]] += factor
+
+    def control_text(branch: Branch) -> str:
+        control = branch.comp.control
+        if len(control) == 1:
+            return f"I({control[0]})"
+        text = _voltage_text(*control)
+        return text if text.startswith("V(") and " " not in text else f"({text})"
 
     notes: list[str] = [
         "Ground reference: V(0) = 0 V.",
         "Sign rules: For V sources, node1 is (+) and node2 is (-), with unknown current I(V) defined flowing from (+) to (-) inside the source. For I sources, current flows from node1 to node2 inside the source.",
     ]
+    notes.extend(describe_branches(circuit, branches))
 
     # Detect supernodes (voltage sources between two non-ground nodes) for exam clarity
-    for vsrc in voltage_sources:
-        if vsrc.node1 != "0" and vsrc.node2 != "0":
+    for branch in voltage_branches:
+        comp = branch.comp
+        if comp.kind != "L" and comp.node1 != "0" and comp.node2 != "0":
             notes.append(
-                f"Supernode detected: {vsrc.name} ({format_with_unit(vsrc.value, 'V')}) "
-                f"connects two non-ground nodes ('{vsrc.node1}' and '{vsrc.node2}'). "
-                f"MNA handles this supernode by keeping I({vsrc.name}) in both KCL equations "
-                f"and adding the supernode constraint V({vsrc.node1}) - V({vsrc.node2}) = {vsrc.value:g} V."
+                f"Supernode detected: {comp.name} connects two non-ground nodes "
+                f"('{comp.node1}' and '{comp.node2}'). MNA handles this supernode by keeping "
+                f"I({comp.name}) in both KCL equations and adding its voltage constraint."
             )
 
     equations: list[str] = []
 
     # 1. Build KCL equations at each non-ground node: sum(currents leaving node) = 0
-    for node in non_ground:
-        row = node_index[node]
-        kcl_terms: list[str] = []
-
-        for comp in circuit.components:
-            if comp.node1 != node and comp.node2 != node:
+    for row, node in enumerate(non_ground):
+        terms: list[tuple[float, str]] = []
+        for branch in branches:
+            comp = branch.comp
+            if node not in (comp.node1, comp.node2):
                 continue
+            leaving = 1.0 if comp.node1 == node else -1.0  # current is defined node1 -> node2
 
-            if comp.kind == "R":
+            if branch.law == "Z":
                 other = comp.node2 if comp.node1 == node else comp.node1
-                conductance = 1.0 / comp.value
-                matrix_a[row][row] += conductance
-                if other != "0":
-                    matrix_a[row][node_index[other]] -= conductance
-                    kcl_terms.append(
-                        f"(V({node}) - V({other})) / {comp.raw_value}"
-                    )
-                else:
-                    kcl_terms.append(f"V({node}) / {comp.raw_value}")
-
-            elif comp.kind == "V":
-                v_col = vsrc_index[comp.name]
-                if comp.node1 == node:
-                    # I(V) is defined from node1 -> node2, so it LEAVES node1
-                    matrix_a[row][v_col] += 1.0
-                    kcl_terms.append(f"+ I({comp.name})")
-                else:
-                    # I(V) ENTERS node2, so -I(V) leaves node2
-                    matrix_a[row][v_col] -= 1.0
-                    kcl_terms.append(f"- I({comp.name})")
-
+                add_voltage(row, node, other, 1.0 / branch.value)
+                text = _voltage_text(node, other)
+                terms.append((1, f"{text if other == '0' else f'({text})'} / {branch.label}"))
+            elif branch.law == "V":
+                matrix_a[row][current_index[comp.name]] += leaving
+                terms.append((leaving, f"I({comp.name})"))
+            elif comp.control:
+                add_control(row, branch, leaving * branch.gain)
+                terms.append(gain_term(leaving, branch.gain, control_text(branch)))
             elif comp.kind == "I":
-                if comp.node1 == node:
-                    # Current source flows node1 -> node2, so it LEAVES node1 (+I on LHS -> -I on RHS)
-                    vector_b[row] -= comp.value
-                    kcl_terms.append(f"+ {format_with_unit(comp.value, 'A')}")
-                else:
-                    # Current source ENTERS node2 (-I leaving on LHS -> +I on RHS)
-                    vector_b[row] += comp.value
-                    kcl_terms.append(f"- {format_with_unit(comp.value, 'A')}")
+                vector_b[row] -= leaving * branch.value
+                terms.append(signed_amount(leaving, branch.value, "A"))
 
-        raw_expr = " + ".join(kcl_terms).replace("+ + ", "+ ").replace("+ - ", "- ")
-        equations.append(f"KCL at node {node} (currents leaving = 0): {raw_expr} = 0")
-
-    # 2. Build voltage source constraint equations: V(node1) - V(node2) = value
-    for idx, vsrc in enumerate(voltage_sources):
-        row = num_nodes + idx
-        lhs_parts: list[str] = []
-
-        if vsrc.node1 != "0":
-            matrix_a[row][node_index[vsrc.node1]] = 1.0
-            lhs_parts.append(f"V({vsrc.node1})")
-
-        if vsrc.node2 != "0":
-            matrix_a[row][node_index[vsrc.node2]] = -1.0
-            if lhs_parts:
-                lhs_parts.append(f"- V({vsrc.node2})")
-            else:
-                lhs_parts.append(f"-V({vsrc.node2})")
-
-        vector_b[row] = vsrc.value
-        lhs_str = " ".join(lhs_parts)
         equations.append(
-            f"Voltage constraint ({vsrc.name}): {lhs_str} = {vsrc.value:g} V"
+            f"KCL at node {node} (currents leaving = 0): {join_terms(terms)} = 0"
+        )
+
+    # 2. Build voltage constraint equations: V(node1) - V(node2) = value + gain * control
+    for branch in voltage_branches:
+        comp = branch.comp
+        row = current_index[comp.name]
+        add_voltage(row, comp.node1, comp.node2, 1.0)
+        vector_b[row] = branch.value
+        if comp.control:
+            add_control(row, branch, -branch.gain)
+            rhs = join_terms([gain_term(1, branch.gain, control_text(branch))])
+        else:
+            rhs = format_with_unit(branch.value, "V")
+        equations.append(
+            f"Voltage constraint ({comp.name}): {_voltage_text(comp.node1, comp.node2)} = {rhs}"
         )
 
     # 3. Solve A * x = b using hand-written Gaussian elimination
     gauss_res = gaussian_elimination(matrix_a, vector_b, unknown_names)
-
-    unknown_values = {
-        name: val for name, val in zip(unknown_names, gauss_res.solution)
-    }
+    solution = gauss_res.solution
 
     # 4. Extract node voltages (including ground '0')
-    node_voltages: dict[str, float] = {"0": 0.0}
-    for node in non_ground:
-        node_voltages[node] = gauss_res.solution[node_index[node]]
+    node_voltages = clean_dust(
+        {"0": zero} | {node: solution[idx] for node, idx in node_index.items()}
+    )
 
     # 5. Compute branch currents (defined from node1 -> node2 for every component)
-    branch_currents: dict[str, float] = {}
-    for comp in circuit.components:
-        if comp.kind == "R":
-            branch_currents[comp.name] = (
-                node_voltages[comp.node1] - node_voltages[comp.node2]
-            ) / comp.value
-        elif comp.kind == "V":
-            branch_currents[comp.name] = gauss_res.solution[vsrc_index[comp.name]]
-        elif comp.kind == "I":
-            branch_currents[comp.name] = comp.value
+    branch_currents: dict[str, float | complex] = {}
+    for branch in branches:
+        comp = branch.comp
+        if branch.law == "Z":
+            drop = node_voltages[comp.node1] - node_voltages[comp.node2]
+            branch_currents[comp.name] = drop / branch.value
+        elif branch.law == "V":
+            branch_currents[comp.name] = solution[current_index[comp.name]]
+        else:
+            current = branch.value
+            if len(comp.control) == 2:
+                first, second = comp.control
+                current += branch.gain * (node_voltages[first] - node_voltages[second])
+            elif comp.control:
+                current += branch.gain * solution[current_index[comp.control[0]]]
+            branch_currents[comp.name] = current
 
     # 6. Compute component power and power balance check
     (
@@ -210,7 +170,7 @@ def solve_nodal(circuit: Circuit) -> SolutionResult:
         supplied,
         net_sum,
         is_balanced,
-    ) = build_power_and_component_results(circuit, node_voltages, branch_currents)
+    ) = build_power_and_component_results(circuit, branches, node_voltages, branch_currents)
 
     return SolutionResult(
         method="Modified Nodal Analysis (MNA)",
@@ -220,11 +180,12 @@ def solve_nodal(circuit: Circuit) -> SolutionResult:
         matrix_a=matrix_a,
         vector_b=vector_b,
         gaussian_result=gauss_res,
-        unknown_values=unknown_values,
+        unknown_values=dict(zip(unknown_names, solution)),
         node_voltages=node_voltages,
         component_results=comp_results,
         total_power_absorbed=absorbed,
         total_power_supplied=supplied,
         net_power_sum=net_sum,
         power_balanced=is_balanced,
+        frequency=circuit.frequency,
     )

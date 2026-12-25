@@ -1,4 +1,4 @@
-"""circuit-solver: Exam-style DC circuit solver using Nodal (MNA) and Mesh analysis."""
+"""circuit-solver: Exam-style DC and AC circuit solver using Nodal (MNA) and Mesh analysis."""
 
 from circuit_solver.errors import (
     CircuitError,
@@ -7,6 +7,7 @@ from circuit_solver.errors import (
     ValidationError,
 )
 from circuit_solver.linear_algebra import gaussian_elimination
+from circuit_solver.loop_finder import find_meshes
 from circuit_solver.mesh import parse_loops_text, solve_mesh
 from circuit_solver.models import (
     Circuit,
@@ -36,6 +37,7 @@ __all__ = [
     "SingularMatrixError",
     "SolutionResult",
     "ValidationError",
+    "find_meshes",
     "format_augmented_matrix",
     "format_comparison_report",
     "format_solution_report",

@@ -13,40 +13,47 @@ from circuit_solver.nodal import solve_nodal
 from circuit_solver.parser import parse_netlist
 from circuit_solver.printer import (
     compare_solutions,
+    component_table,
     format_augmented_matrix,
     format_comparison_report,
+    format_net_power,
     format_solution_report,
 )
 from circuit_solver.units import format_with_unit
 
-EXAMPLE_CIRCUITS: dict[str, dict[str, str]] = {
-    "Mixed V & I Source (Exam Starter)": {
-        "netlist": "* Node 0 is ground\nV1 1 0 10\nR1 1 2 2k\nR2 2 0 3k\nI1 0 2 1m",
-        "loops": "V1 R1 R2\nR2 I1",
-    },
-    "Voltage Divider": {
-        "netlist": "* Classic 12 V voltage divider\nV1 1 0 12\nR1 1 2 2k\nR2 2 0 4k",
-        "loops": "V1 R1 R2",
-    },
-    "Balanced Wheatstone Bridge": {
-        "netlist": (
-            "* Balanced Wheatstone bridge (R1/R2 == R3/R4 => I(R5) = 0 A)\n"
-            "V1 1 0 12\nR1 1 2 1k\nR2 2 0 2k\nR3 1 3 3k\nR4 3 0 6k\nR5 2 3 5k"
-        ),
-        "loops": "V1 R1 R2\nR1 R3 R5\nR5 R4 R2",
-    },
-    "Two-Source T-Network": {
-        "netlist": "* Two voltage sources sharing a center branch\nV1 1 0 28\nR1 1 2 4\nR2 2 0 2\nR3 3 2 1\nV2 3 0 7",
-        "loops": "V1 R1 R2\nR2 R3 V2",
-    },
-    "Supernode Circuit": {
-        "netlist": "* Floating voltage source V1 between non-ground nodes 1 and 2\nI1 0 1 2\nR1 1 0 2\nR2 2 0 4\nR3 1 2 10\nV1 1 2 2",
-        "loops": "I1 R1\nR1 V1 R2\nV1 R3",
-    },
-    "Supermesh Circuit": {
-        "netlist": "* Shared 4 A current source I1 between two meshes\nV1 1 0 20\nR1 1 2 6\nI1 0 2 4\nR2 2 3 10\nR3 3 0 2",
-        "loops": "V1 R1 I1\nI1 R2 R3",
-    },
+EXAMPLE_CIRCUITS: dict[str, str] = {
+    "Mixed V & I Source (Exam Starter)": (
+        "* Node 0 is ground\nV1 1 0 10\nR1 1 2 2k\nR2 2 0 3k\nI1 0 2 1m"
+    ),
+    "Voltage Divider": "* Classic 12 V voltage divider\nV1 1 0 12\nR1 1 2 2k\nR2 2 0 4k",
+    "Balanced Wheatstone Bridge": (
+        "* Balanced Wheatstone bridge (R1/R2 == R3/R4 => I(R5) = 0 A)\n"
+        "V1 1 0 12\nR1 1 2 1k\nR2 2 0 2k\nR3 1 3 3k\nR4 3 0 6k\nR5 2 3 5k"
+    ),
+    "Two-Source T-Network": (
+        "* Two voltage sources sharing a center branch\n"
+        "V1 1 0 28\nR1 1 2 4\nR2 2 0 2\nR3 3 2 1\nV2 3 0 7"
+    ),
+    "Supernode Circuit": (
+        "* Floating voltage source V1 between non-ground nodes 1 and 2\n"
+        "I1 0 1 2\nR1 1 0 2\nR2 2 0 4\nR3 1 2 10\nV1 1 2 2"
+    ),
+    "Supermesh Circuit": (
+        "* Shared 4 A current source I1 between two meshes\n"
+        "V1 1 0 20\nR1 1 2 6\nI1 0 2 4\nR2 2 3 10\nR3 3 0 2"
+    ),
+    "Controlled Source Amplifier": (
+        "* E1 outputs -10 times the voltage at node 2\n"
+        "V1 1 0 1\nR1 1 2 1k\nR2 2 0 4k\nE1 3 0 2 0 -10\nR3 3 0 2k"
+    ),
+    "AC: RC Low-Pass Filter": (
+        "* At 1 kHz the output (node 2) is 0.707 of the input, 45 degrees behind\n"
+        "V1 1 0 AC 10\nR1 1 2 1k\nC1 2 0 159.155n\n.AC 1k"
+    ),
+    "AC: Series RLC": (
+        "* 50 Hz supply, 10 V peak\n"
+        "V1 1 0 AC 10\nR1 1 2 100\nL1 2 3 500mH\nC1 3 0 10uF\n.AC 50"
+    ),
 }
 
 
@@ -106,61 +113,51 @@ def _render_single_result(result: SolutionResult, show_steps: bool) -> None:
 
     with col_p:
         st.markdown("**Branch Currents & Component Power**")
-        c_rows = []
-        for c in result.component_results.values():
-            role = (
-                "Absorbed"
-                if c.power > 1e-12
-                else ("Supplied" if c.power < -1e-12 else "Idle (0 W)")
-            )
-            c_rows.append(
-                {
-                    "Component": c.name,
-                    "Nodes (n1 -> n2)": f"{c.node1} -> {c.node2}",
-                    "V_drop": format_with_unit(c.voltage_drop, "V"),
-                    "I (n1 -> n2)": format_with_unit(c.current, "A"),
-                    "Power": format_with_unit(c.power, "W"),
-                    "Role": role,
-                }
-            )
-        st.table(c_rows)
+        headers, rows = component_table(result)
+        st.table([dict(zip(headers, row)) for row in rows])
 
     if result.power_balanced:
         st.success(
             f"Power Balance Check PASSED: Absorbed = {format_with_unit(result.total_power_absorbed, 'W')}, "
             f"Supplied = {format_with_unit(result.total_power_supplied, 'W')}, "
-            f"Net Sum = {format_with_unit(result.net_power_sum, 'W')}"
+            f"Net Sum = {format_net_power(result)}"
         )
     else:
-        st.warning(f"Power Imbalance: Net Sum = {format_with_unit(result.net_power_sum, 'W')}")
+        st.warning(f"Power Imbalance: Net Sum = {format_net_power(result)}")
 
 
 def main() -> None:
     st.set_page_config(page_title="Circuit Solver (KCL / KVL)", layout="wide")
-    st.title("⚡ Exam-Style DC Circuit Solver")
+    st.title("⚡ Exam-Style Circuit Solver")
     st.write(
-        "Reads a SPICE-style DC netlist and solves it step-by-step using "
+        "Reads a SPICE-style netlist (DC or AC) and solves it step-by-step using "
         "**Modified Nodal Analysis (MNA)** and **Mesh Analysis**."
     )
 
     st.info(
         "**Netlist & Sign Rules:** Node `0` is ground (`0 V`). "
-        "Format: `<Name> <Node1> <Node2> <Value>` with suffixes `p, n, u, m, k, meg, g`.  \n"
+        "Format: `<Name> <Node1> <Node2> <Value>` with suffixes `p, n, u, m, k, meg, g`, "
+        "for example `R1 1 2 2k` or `V1 1 0 DC 10V`.  \n"
         "• **Voltage source (`V`)**: `Node1` is `+`, `Node2` is `-` (`V(Node1) - V(Node2) = Value`).  \n"
         "• **Current source (`I`)**: Current flows from `Node1` to `Node2` inside the source.  \n"
-        "• **Mesh Analysis note**: Only valid for **planar** circuits (no crossing wires)."
+        "• **Controlled sources**: `E`/`G` + two nodes, two controlling nodes, gain. "
+        "`F`/`H` + two nodes, controlling V source, gain.  \n"
+        "• **AC**: add a line `.AC 50` for the frequency, and give sources a peak value and "
+        "phase, such as `V1 1 0 AC 10 30`. Capacitors `C` and inductors `L` are supported.  \n"
+        "• **Mesh Analysis note**: Only valid for **planar** circuits (no crossing wires). "
+        "The meshes are found for you."
     )
 
     example_names = list(EXAMPLE_CIRCUITS.keys())
     if "selected_example" not in st.session_state:
         st.session_state["selected_example"] = example_names[0]
-        st.session_state["netlist_box"] = EXAMPLE_CIRCUITS[example_names[0]]["netlist"]
-        st.session_state["loops_box"] = EXAMPLE_CIRCUITS[example_names[0]]["loops"]
+        st.session_state["netlist_box"] = EXAMPLE_CIRCUITS[example_names[0]]
+        st.session_state["loops_box"] = ""
 
     def _on_example_change() -> None:
         chosen = st.session_state["selected_example"]
-        st.session_state["netlist_box"] = EXAMPLE_CIRCUITS[chosen]["netlist"]
-        st.session_state["loops_box"] = EXAMPLE_CIRCUITS[chosen]["loops"]
+        st.session_state["netlist_box"] = EXAMPLE_CIRCUITS[chosen]
+        st.session_state["loops_box"] = ""  # loops typed for the last circuit do not fit
 
     ctrl1, ctrl2, ctrl3 = st.columns([2, 2, 1])
     with ctrl1:
@@ -191,8 +188,10 @@ def main() -> None:
             )
         with in_col2:
             loops_text = st.text_area(
-                "Mesh Loops (one ordered component loop per line)",
+                "Mesh Loops (optional, one per line)",
                 key="loops_box",
+                placeholder="Leave empty to find the meshes automatically,\n"
+                "or list your own, for example:\nV1 R1 R2\nR2 I1",
                 height=180,
             )
     else:

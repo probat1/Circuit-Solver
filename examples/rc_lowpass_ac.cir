@@ -1,0 +1,7 @@
+* RC low-pass filter at its corner frequency f = 1/(2*pi*R*C) = 1 kHz
+* Expected: V(2) = 7.0711 V at -45 degrees (10 V / sqrt(2))
+V1 1 0 AC 10
+R1 1 2 1k
+C1 2 0 159.155n
+.AC 1k
+.end

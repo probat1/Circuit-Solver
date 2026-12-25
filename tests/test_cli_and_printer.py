@@ -133,7 +133,7 @@ def test_streamlit_app_renders_examples_and_handles_errors() -> None:
 def test_all_example_netlist_files_solve_with_both_methods(capsys) -> None:
     examples_dir = Path(__file__).resolve().parent.parent / "examples"
     cir_files = sorted(examples_dir.glob("*.cir"))
-    assert len(cir_files) == 4
+    assert len(cir_files) == 7
     for cir_file in cir_files:
         rc = run_cli([str(cir_file), "--method", "both", "--steps"])
         assert rc == 0, f"CLI failed on example {cir_file.name}"
@@ -183,12 +183,22 @@ def test_streamlit_keeps_custom_loops_when_switching_methods() -> None:
     assert at.text_area[1].value == "V1 Ra Rb"
     assert not at.error
 
-    # Picking an example while the loops box is hidden still loads that example's loops
+    # Picking an example clears the loops typed for the last circuit; none are needed
     at.selectbox[1].set_value("Nodal Analysis (MNA)").run()
     at.selectbox[0].set_value("Voltage Divider").run()
     at.selectbox[1].set_value("Mesh Analysis").run()
-    assert at.text_area[1].value == "V1 R1 R2"
+    assert at.text_area[1].value == ""
     assert not at.error
+
+
+def test_every_streamlit_example_solves_with_both_methods() -> None:
+    at = _app_in_mode("Compare Both (Nodal & Mesh)")
+    for name in at.selectbox[0].options:
+        at.selectbox[0].set_value(name).run()
+        assert not at.exception, name
+        assert not at.error, name
+        assert not at.warning, name
+        assert any("agree" in s.value for s in at.success), name
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "cp1252"])

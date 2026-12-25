@@ -1,18 +1,11 @@
 """Exam-style step-by-step printer for Nodal (MNA) and Mesh solutions."""
 
 from circuit_solver.models import SolutionResult
-from circuit_solver.units import format_with_unit
-
-
-def _clean_num(val: float) -> str:
-    """Format matrix numbers cleanly without tiny floating-point noise."""
-    if abs(val) < 1e-13:
-        return "0"
-    return f"{val:.6g}"
+from circuit_solver.units import format_number, format_with_unit
 
 
 def format_augmented_matrix(
-    augmented: list[list[float]],
+    augmented: list[list[float | complex]],
     unknown_names: list[str],
 ) -> str:
     """Render an augmented matrix [A | b] as an aligned ASCII table."""
@@ -21,7 +14,7 @@ def format_augmented_matrix(
 
     str_rows: list[list[str]] = []
     for row in augmented:
-        str_rows.append([_clean_num(val) for val in row])
+        str_rows.append([format_number(val) for val in row])
 
     widths: list[int] = []
     for c in range(num_cols + 1):
@@ -43,6 +36,37 @@ def format_augmented_matrix(
 def _unit_for_unknown(name: str) -> str:
     """Return 'V' for node voltage unknowns and 'A' for current unknowns."""
     return "V" if name.startswith("V(") else "A"
+
+
+def component_table(result: SolutionResult) -> tuple[list[str], list[list[str]]]:
+    """Return (headers, rows) of the results table used by both the CLI and the web page."""
+    ac = result.frequency is not None
+    headers = ["Component", "Nodes (n1->n2)", "V_drop", "I (n1->n2)"]
+    headers += ["P (real)", "Q (reactive)", "Role"] if ac else ["Power", "Role"]
+    rows: list[list[str]] = []
+    for comp in result.component_results.values():
+        powers = [format_with_unit(comp.power.real, "W")]
+        if ac:
+            powers.append(format_with_unit(comp.power.imag, "var"))
+        rows.append(
+            [
+                comp.name,
+                f"{comp.node1} -> {comp.node2}",
+                format_with_unit(comp.voltage_drop, "V"),
+                format_with_unit(comp.current, "A"),
+                *powers,
+                comp.role,
+            ]
+        )
+    return headers, rows
+
+
+def format_net_power(result: SolutionResult) -> str:
+    """Format the net power sum: watts, plus reactive power in AC analysis."""
+    text = format_with_unit(result.net_power_sum.real, "W")
+    if result.frequency is not None:
+        text += f", {format_with_unit(result.net_power_sum.imag, 'var')}"
+    return text
 
 
 def format_solution_report(result: SolutionResult, show_steps: bool = True) -> str:
@@ -123,31 +147,20 @@ def format_solution_report(result: SolutionResult, show_steps: bool = True) -> s
     for node, voltage in result.node_voltages.items():
         lines.append(f"    V({node}) = {format_with_unit(voltage, 'V')}")
 
-    lines.append("\n  Branch Currents & Component Power (Passive Sign Convention):")
-    header = (
-        f"    {'Component':<10} {'Nodes (n1->n2)':<15} "
-        f"{'V_drop':<14} {'I (n1->n2)':<14} {'Power':<14} {'Role'}"
-    )
-    lines.append(header)
-    lines.append("    " + "-" * 76)
-
-    for comp_res in result.component_results.values():
-        nodes_str = f"{comp_res.node1} -> {comp_res.node2}"
-        v_str = format_with_unit(comp_res.voltage_drop, "V")
-        i_str = format_with_unit(comp_res.current, "A")
-        p_str = format_with_unit(comp_res.power, "W")
-
-        if comp_res.power > 1e-12:
-            role = "Absorbed"
-        elif comp_res.power < -1e-12:
-            role = "Supplied"
-        else:
-            role = "Idle (0 W)"
-
+    if result.frequency is not None:
         lines.append(
-            f"    {comp_res.name:<10} {nodes_str:<15} "
-            f"{v_str:<14} {i_str:<14} {p_str:<14} {role}"
+            f"\n  Peak phasors at f = {format_with_unit(result.frequency, 'Hz')}; "
+            f"S = P + jQ = 1/2 * V * conjugate(I)"
         )
+    lines.append("\n  Branch Currents & Component Power (Passive Sign Convention):")
+    headers, rows = component_table(result)
+    widths = [max(len(row[c]) for row in [headers, *rows]) + 2 for c in range(len(headers))]
+    for row in [headers, *rows]:
+        lines.append(
+            "    " + "".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
+        )
+        if row is headers:
+            lines.append("    " + "-" * (sum(widths) - 2))
 
     lines.append("\n  Power Conservation Check (sum of all component powers = 0):")
     lines.append(
@@ -162,7 +175,7 @@ def format_solution_report(result: SolutionResult, show_steps: bool = True) -> s
         else "FAIL (Power imbalance detected!)"
     )
     lines.append(
-        f"    Net Power Sum        : {format_with_unit(result.net_power_sum, 'W')}  [{status}]"
+        f"    Net Power Sum        : {format_net_power(result)}  [{status}]"
     )
     lines.append("")
     return "\n".join(lines)

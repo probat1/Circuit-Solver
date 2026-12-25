@@ -1,4 +1,4 @@
-"""14 hand-worked DC circuits testing Nodal Analysis (and Mesh Analysis in Part 4).
+"""Hand-worked DC circuits testing Nodal Analysis and Mesh Analysis.
 
 Every expected answer below was derived by hand using KCL, KVL, Ohm's Law,
 and power conservation, never copied from program output.
@@ -486,7 +486,13 @@ def test_mesh_solver_matches_hand_calculations_and_agrees_with_nodal(
         assert m_comp.current == pytest.approx(n_comp.current, rel=1e-9, abs=1e-11)
         assert m_comp.power == pytest.approx(n_comp.power, rel=1e-9, abs=1e-11)
 
-    # 3. Total power balances to zero in Mesh solver too
+    # 3. The automatically found meshes give the same answer as the hand-listed loops
+    auto_res = solve_mesh(circuit)
+    assert len(auto_res.mesh_currents) == len(case.mesh_loops)
+    for node, expected_v in case.expected_node_voltages.items():
+        assert auto_res.node_voltages[node] == pytest.approx(expected_v, rel=1e-9, abs=1e-11)
+
+    # 4. Total power balances to zero in Mesh solver too
     assert mesh_res.power_balanced is True
     assert mesh_res.net_power_sum == pytest.approx(0.0, abs=1e-9)
     # Planar note is always included in mesh notes
@@ -502,10 +508,6 @@ def test_invalid_mesh_loops_produce_plain_english_errors() -> None:
         R3 2 0 6k
         """
     )
-    # Missing loops
-    with pytest.raises(ValidationError, match=r"requires a list of ordered component loops"):
-        solve_mesh(circuit)
-
     # Unknown component in loop
     with pytest.raises(ValidationError, match=r"component 'R99' does not exist"):
         solve_mesh(circuit, loops=[["V1", "R1", "R99"], ["R2", "R3"]])

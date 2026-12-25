@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Component:
-    """A single two-terminal DC component from a SPICE-style netlist.
+    """A single two-terminal component from a SPICE-style netlist.
 
     Sign rules:
       - Resistor (R): passive; current from node1 to node2 is (V(node1) - V(node2)) / R.
@@ -13,24 +13,34 @@ class Component:
         Therefore V(node1) - V(node2) = value.
       - Current source (I): current of magnitude `value` flows from node1 to node2
         through the source.
+      - Controlled sources (E, G, F, H) follow the same rules as V and I sources, with
+        `value` holding the gain and `control` holding what they depend on:
+          E (voltage) and G (current): two nodes, controlled by V(first) - V(second).
+          H (voltage) and F (current): the name of a V source whose current controls them.
     """
 
     name: str
-    kind: str  # "R", "V", or "I"
+    kind: str  # "R", "C", "L", "V", "I", "E", "G", "F", or "H"
     node1: str
     node2: str
     value: float
     raw_value: str
     line_number: int
+    ac_value: complex | None = None  # phasor of a V or I source, if it has an AC value
+    control: tuple[str, ...] = ()
 
 
 @dataclass
 class Circuit:
-    """A validated DC circuit ready to be solved by Nodal or Mesh analysis."""
+    """A validated circuit ready to be solved by Nodal or Mesh analysis.
+
+    `frequency` is None for DC analysis, or the frequency in Hz for AC analysis.
+    """
 
     components: list[Component]
     nodes: list[str]
     mesh_loops: list[list[str]] = field(default_factory=list)
+    frequency: float | None = None
 
     @property
     def non_ground_nodes(self) -> list[str]:
@@ -51,15 +61,15 @@ class EliminationStep:
     """One recorded step of hand-written Gaussian elimination."""
 
     description: str
-    augmented_matrix: list[list[float]]
+    augmented_matrix: list[list[float | complex]]
 
 
 @dataclass
 class GaussianResult:
     """Full record and solution of solving Ax = b via Gaussian elimination."""
 
-    solution: list[float]
-    initial_augmented: list[list[float]]
+    solution: list[float | complex]
+    initial_augmented: list[list[float | complex]]
     steps: list[EliminationStep]
     back_substitution_steps: list[str]
 
@@ -73,15 +83,26 @@ class ComponentResult:
       - current      = current flowing from node1 to node2 through the component
       - power        = voltage_drop * current
                        (power > 0 means absorbed/dissipated; power < 0 means supplied)
+
+    In AC analysis these are peak phasors and power is the complex power
+    S = P + jQ = 1/2 * voltage_drop * conjugate(current).
     """
 
     name: str
     kind: str
     node1: str
     node2: str
-    voltage_drop: float
-    current: float
-    power: float
+    voltage_drop: float | complex
+    current: float | complex
+    power: float | complex
+
+    @property
+    def role(self) -> str:
+        """Say whether the component absorbs or supplies (real) power."""
+        real_power = self.power.real
+        if abs(real_power) <= 1e-12 * abs(self.power):
+            return "Idle (0 W)"
+        return "Absorbed" if real_power > 0 else "Supplied"
 
 
 @dataclass
@@ -92,15 +113,16 @@ class SolutionResult:
     unknown_names: list[str]
     equations: list[str]
     notes: list[str]
-    matrix_a: list[list[float]]
-    vector_b: list[float]
+    matrix_a: list[list[float | complex]]
+    vector_b: list[float | complex]
     gaussian_result: GaussianResult
-    unknown_values: dict[str, float]
-    node_voltages: dict[str, float]
+    unknown_values: dict[str, float | complex]
+    node_voltages: dict[str, float | complex]
     component_results: dict[str, ComponentResult]
     total_power_absorbed: float
     total_power_supplied: float
-    net_power_sum: float
+    net_power_sum: float | complex
     power_balanced: bool
-    mesh_currents: dict[str, float] | None = None
+    mesh_currents: dict[str, float | complex] | None = None
     mesh_loop_descriptions: list[str] | None = None
+    frequency: float | None = None

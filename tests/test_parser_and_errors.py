@@ -70,8 +70,8 @@ def test_parser_reports_line_numbers_on_syntax_errors() -> None:
     with pytest.raises(ParseError, match=r"Line 2:.*Expected 4 fields"):
         parse_netlist(bad_tokens)
 
-    bad_component = "V1 1 0 10\nR1 1 0 1k\nC1 1 0 10u"
-    with pytest.raises(ParseError, match=r"Line 3:.*Unsupported component 'C1'"):
+    bad_component = "V1 1 0 10\nR1 1 0 1k\nD1 1 0 10u"
+    with pytest.raises(ParseError, match=r"Line 3:.*Unsupported component 'D1'"):
         parse_netlist(bad_component)
 
     bad_number = "V1 1 0 10\nR1 1 0 2z"
@@ -146,3 +146,60 @@ def test_node_names_are_case_insensitive_like_spice() -> None:
 
     with pytest.raises(ValidationError, match=r"both terminals connected to the same node"):
         parse_netlist("V1 a 0 10\nR1 a A 1k")
+
+
+@pytest.mark.parametrize(
+    ("raw", "unit", "expected"),
+    [
+        ("10V", "V", 10.0),
+        ("5mV", "V", 5e-3),
+        ("2.5mA", "A", 2.5e-3),
+        ("2kOhm", "Ohm", 2e3),
+        ("1megohms", "Ohm", 1e6),
+        ("47\u03a9", "Ohm", 47.0),
+        ("10uF", "F", 10e-6),
+        ("4.7\u00b5F", "F", 4.7e-6),
+        ("100mH", "H", 0.1),
+        ("1kHz", "Hz", 1e3),
+    ],
+)
+def test_parse_value_accepts_the_right_unit(raw: str, unit: str, expected: float) -> None:
+    assert parse_value(raw, unit) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("raw", "unit"), [("10A", "V"), ("10V", "Ohm"), ("V", "V"), ("1_0", "V"), ("10F", "F")]
+)
+def test_parse_value_rejects_wrong_or_unclear_unit(raw: str, unit: str) -> None:
+    with pytest.raises(ValueError):
+        parse_value(raw, unit)
+
+
+def test_common_spice_lines_are_accepted() -> None:
+    circuit = parse_netlist(
+        "V1 1 0 DC 10\nR1 1 2 2kohm\nR2 2 0 3k\nI1 0 2 dc 1mA\n.op\n.end\nanything after .end"
+    )
+    assert [comp.value for comp in circuit.components] == [10.0, 2000.0, 3000.0, 0.001]
+    assert solve_nodal(circuit).node_voltages["2"] == pytest.approx(7.2)
+
+
+@pytest.mark.parametrize(
+    ("netlist", "message"),
+    [
+        ("V1 1 0 DC\nR1 1 0 1", r"Line 1:.*'DC' must be followed by a value"),
+        ("V1 1 0 SIN 0 1\nR1 1 0 1", r"Line 1:.*Invalid numeric value 'SIN'"),
+        ("V1 1 0 1\nR1 1 0 1\n.tran 1 2", r"Line 3:.*Unsupported directive '.tran'"),
+        ("V1 1 0 AC 1\nR1 1 0 1", r"no frequency.*\.AC 50"),
+        ("V1 1 0 1\nR1 1 0 1\n.AC 50", r"at least one source with an AC value"),
+        ("V1 1 0 AC 1\nR1 1 0 1\n.AC DEC 10 1 1k", r"Only a single frequency"),
+        ("V1 1 0 AC 1\nR1 1 0 1\n.AC 0", r"greater than zero"),
+        ("V1 1 0 1\nR1 1 0 1\nE1 2 0 1 5", r"Line 3:.*Expected 6 fields"),
+        ("V1 1 0 1\nR1 1 0 1\nE1 2 0 9 0 5\nR2 2 0 1", r"controlled by node '9'"),
+        ("V1 1 0 1\nR1 1 0 1\nF1 2 0 R1 5\nR2 2 0 1", r"'R1' is not one"),
+        ("V1 1 0 1\nR1 1 2 1\nC1 2 3 1u", r"Floating node.*open at DC"),
+        ("V1 1 0 1\nL1 1 0 1m", r"Conflicting voltage sources.*short circuit at DC"),
+    ],
+)
+def test_new_syntax_errors_are_plain_english(netlist: str, message: str) -> None:
+    with pytest.raises((ParseError, ValidationError), match=message):
+        parse_netlist(netlist)

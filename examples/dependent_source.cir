@@ -1,0 +1,10 @@
+* Controlled sources: E1 amplifies V(2) by -10, F1 copies half of the current in V1
+* Expected: V(2) = 0.8 V, V(3) = -8 V, I(V1) = -0.2 mA, V(4) = 0.1 V
+V1 1 0 DC 1V
+R1 1 2 1k
+R2 2 0 4k
+E1 3 0 2 0 -10
+R3 3 0 2k
+F1 4 0 V1 0.5
+R4 4 0 1k
+.end

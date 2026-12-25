@@ -6,18 +6,19 @@ solution and explained line by line in a viva.
 
 from circuit_solver.errors import SingularMatrixError
 from circuit_solver.models import EliminationStep, GaussianResult
+from circuit_solver.units import format_number
 
 
-def _copy_matrix(matrix: list[list[float]]) -> list[list[float]]:
-    """Return a deep copy of a 2D list of floats."""
+def _copy_matrix(matrix: list[list[float | complex]]) -> list[list[float | complex]]:
+    """Return a deep copy of a 2D list of numbers."""
     return [list(row) for row in matrix]
 
 
 def gaussian_elimination(
-    matrix_a: list[list[float]],
-    vector_b: list[float],
+    matrix_a: list[list[float | complex]],
+    vector_b: list[float | complex],
     unknown_names: list[str] | None = None,
-    pivot_tolerance: float = 1e-12,
+    pivot_tolerance: float = 1e-14,
 ) -> GaussianResult:
     """Solve the linear system A * x = b using Gaussian elimination with partial pivoting.
 
@@ -27,6 +28,10 @@ def gaussian_elimination(
          absolute value in that column (partial pivoting) and swap rows if needed.
       3. Eliminate all entries below the pivot to produce an upper-triangular matrix.
       4. Solve from bottom row to top row using back-substitution.
+
+    The numbers may be real (DC) or complex (AC); |x| is the magnitude either way.
+    `pivot_tolerance` is relative to the largest original entry of each column, so tiny
+    conductances (very large resistors) are not mistaken for zero.
     """
     n = len(matrix_a)
     if n == 0:
@@ -42,9 +47,12 @@ def gaussian_elimination(
     names = unknown_names if unknown_names is not None else [f"x{i + 1}" for i in range(n)]
 
     # Step 1: Build augmented matrix [A | b]
-    aug: list[list[float]] = []
+    aug: list[list[float | complex]] = []
     for i in range(n):
-        aug.append(list(matrix_a[i]) + [float(vector_b[i])])
+        aug.append(list(matrix_a[i]) + [vector_b[i]])
+    zero_limits = [
+        pivot_tolerance * max(abs(matrix_a[r][c]) for r in range(n)) for c in range(n)
+    ]
 
     initial_augmented = _copy_matrix(aug)
     steps: list[EliminationStep] = []
@@ -61,10 +69,10 @@ def gaussian_elimination(
                 pivot_row = candidate_row
 
         # If largest available pivot is effectively zero, the matrix is singular
-        if max_abs < pivot_tolerance:
+        if max_abs <= zero_limits[col]:
             # Check if any remaining row has all-zero coefficients but non-zero RHS
             for r in range(col, n):
-                all_zero_lhs = all(abs(aug[r][c]) < pivot_tolerance for c in range(n))
+                all_zero_lhs = all(abs(aug[r][c]) <= zero_limits[c] for c in range(n))
                 if all_zero_lhs and abs(aug[r][n]) > 1e-9:
                     raise SingularMatrixError(
                         "Singular matrix (inconsistent equations): conflicting sources "
@@ -83,7 +91,7 @@ def gaussian_elimination(
                 EliminationStep(
                     description=(
                         f"Pivot column {col + 1}: swap R{col + 1} <-> R{pivot_row + 1} "
-                        f"(largest pivot = {aug[col][col]:.6g})"
+                        f"(largest pivot = {format_number(aug[col][col])})"
                     ),
                     augmented_matrix=_copy_matrix(aug),
                 )
@@ -92,7 +100,7 @@ def gaussian_elimination(
         # Eliminate entries below the pivot in `col`
         pivot_val = aug[col][col]
         for row in range(col + 1, n):
-            if abs(aug[row][col]) < pivot_tolerance:
+            if abs(aug[row][col]) <= zero_limits[col]:
                 aug[row][col] = 0.0
                 continue
 
@@ -106,7 +114,7 @@ def gaussian_elimination(
                 EliminationStep(
                     description=(
                         f"Eliminate column {col + 1} in R{row + 1}: "
-                        f"R{row + 1} <- R{row + 1} - ({factor:.6g}) * R{col + 1}"
+                        f"R{row + 1} <- R{row + 1} - ({format_number(factor)}) * R{col + 1}"
                     ),
                     augmented_matrix=_copy_matrix(aug),
                 )
@@ -123,9 +131,9 @@ def gaussian_elimination(
 
         for col in range(row + 1, n):
             coeff = aug[row][col]
-            if abs(coeff) > pivot_tolerance:
+            if coeff != 0:
                 known_sum += coeff * solution[col]
-                substituted_terms.append(f"({coeff:.6g})*({solution[col]:.6g})")
+                substituted_terms.append(f"({format_number(coeff)})*({format_number(solution[col])})")
 
         diag = aug[row][row]
         val = (rhs - known_sum) / diag
@@ -136,11 +144,13 @@ def gaussian_elimination(
         if substituted_terms:
             sub_expr = " + ".join(substituted_terms)
             back_steps.append(
-                f"Row {row + 1}: {names[row]} = ({rhs:.6g} - [{sub_expr}]) / ({diag:.6g}) = {val:.6g}"
+                f"Row {row + 1}: {names[row]} = ({format_number(rhs)} - [{sub_expr}]) "
+                f"/ ({format_number(diag)}) = {format_number(val)}"
             )
         else:
             back_steps.append(
-                f"Row {row + 1}: {names[row]} = ({rhs:.6g}) / ({diag:.6g}) = {val:.6g}"
+                f"Row {row + 1}: {names[row]} = ({format_number(rhs)}) "
+                f"/ ({format_number(diag)}) = {format_number(val)}"
             )
 
     return GaussianResult(

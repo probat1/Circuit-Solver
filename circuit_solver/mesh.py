@@ -1,37 +1,47 @@
-"""Mesh and Supermesh Analysis solver for planar DC resistive circuits.
+"""Mesh and Supermesh Analysis solver for planar DC and AC circuits.
 
 Important limitation (Viva note):
   Classical Mesh Analysis ONLY works for PLANAR circuits — circuits that can be
   drawn on a flat 2D surface without any wires crossing. In a planar circuit with
   B branches and N nodes, there are M = B - N + 1 independent 'window-pane' meshes.
-  Non-planar circuits (such as a 3D cube or K_{3,3} utility graph) cannot be
-  partitioned into non-overlapping planar window meshes; use Modified Nodal
+  Non-planar circuits (such as a 3D cube with diagonals or the K_{3,3} utility graph)
+  cannot be partitioned into non-overlapping planar window meshes; use Modified Nodal
   Analysis (MNA) for non-planar circuits.
 
 How this solver works:
-  1. The user supplies each mesh loop as an ordered list of component names,
-     for example: [["V1", "R1", "R2"], ["R2", "R3", "I1"]].
-  2. Each loop is validated to ensure its components connect end-to-end in a
-     single closed simple cycle, and that M = B - N + 1 independent loops cover
-     the circuit.
+  1. The meshes are found automatically (see loop_finder.py), or the user supplies each
+     loop as an ordered list of component names: [["V1", "R1", "R2"], ["R2", "R3", "I1"]].
+  2. User-supplied loops are validated to ensure their components connect end-to-end in
+     a single closed simple cycle, and that M = B - N + 1 independent loops cover the
+     circuit. Dead-end components lie on no loop, so they carry no current.
   3. Current sources are handled just like on an exam paper:
        - Current source in 1 mesh: fixes that mesh current directly.
        - Current source shared between 2 meshes: gives 1 current constraint equation
          and combines the 2 meshes into a Supermesh KVL equation so the unknown
          voltage across the current source cancels out.
-  4. The linear system A * I_mesh = b is solved by hand-written Gaussian elimination.
-  5. Branch currents are summed from mesh currents, node voltages are found from
+  4. Each voltage or current that controls a source becomes one extra unknown, with one
+     extra equation that writes it in terms of the mesh currents.
+  5. The linear system A * x = b is solved by hand-written Gaussian elimination.
+  6. Branch currents are summed from mesh currents, node voltages are found from
      ground V(0) = 0 V via Ohm's Law and voltage sources, and total power balance
      sum(P) = 0 is checked.
 """
 
 from collections import deque
 
+from circuit_solver.branches import (
+    Branch,
+    build_branches,
+    build_power_and_component_results,
+    clean_dust,
+    describe_branches,
+    gain_term,
+)
 from circuit_solver.errors import ValidationError
 from circuit_solver.linear_algebra import gaussian_elimination
+from circuit_solver.loop_finder import find_dead_ends, find_meshes
 from circuit_solver.models import Circuit, Component, SolutionResult
-from circuit_solver.nodal import build_power_and_component_results
-from circuit_solver.units import format_with_unit
+from circuit_solver.units import format_with_unit, join_terms, signed_amount
 
 
 def parse_loops_text(loops_text: str) -> list[list[str]]:
@@ -67,13 +77,11 @@ def _trace_single_loop(
     circuit: Circuit,
     comp_names: list[str],
     mesh_number: int,
-) -> tuple[list[tuple[Component, int]], str]:
+) -> list[tuple[Component, int]]:
     """Validate one ordered list of component names and trace its directed cycle.
 
-    Returns:
-      - steps: list of (Component, sign) where sign = +1 if traversed node1 -> node2,
-        and sign = -1 if traversed node2 -> node1.
-      - description: human-readable node-and-component path around the loop.
+    Returns a list of (Component, sign) where sign = +1 if traversed node1 -> node2,
+    and sign = -1 if traversed node2 -> node1.
     """
     if len(comp_names) < 2:
         raise ValidationError(
@@ -118,11 +126,7 @@ def _trace_single_loop(
             sign0 = 1
 
         sign1 = 1 if (c1.node1 == mid_node and c1.node2 == start_node) else -1
-        desc = (
-            f"Mesh {mesh_number} (I_m{mesh_number}): "
-            f"{start_node} -> [{c0.name}] -> {mid_node} -> [{c1.name}] -> {start_node}"
-        )
-        return [(c0, sign0), (c1, sign1)], desc
+        return [(c0, sign0), (c1, sign1)]
 
     # General case: 3 or more components in a simple cycle
     first = comps[0]
@@ -153,23 +157,22 @@ def _trace_single_loop(
                 break
 
         if valid and curr_node == start_node and len(set(visited_nodes)) == len(comps):
-            # Build readable path string: n0 -> [C0] -> n1 -> [C1] -> ... -> n0
-            parts = [visited_nodes[0]]
-            for idx, (comp, _) in enumerate(traced):
-                next_node = (
-                    visited_nodes[idx + 1]
-                    if idx + 1 < len(visited_nodes)
-                    else start_node
-                )
-                parts.append(f"[{comp.name}] -> {next_node}")
-            desc = f"Mesh {mesh_number} (I_m{mesh_number}): " + " -> ".join(parts)
-            return traced, desc
+            return traced
 
     joined = ", ".join(comp_names)
     raise ValidationError(
         f"Invalid loop in Mesh {mesh_number} ([{joined}]): components do not connect "
         f"consecutively to form a single closed simple loop."
     )
+
+
+def _describe_loop(steps: list[tuple[Component, int]], mesh_number: int) -> str:
+    """Write a loop as a readable path: 0 -> [V1] -> 1 -> [R1] -> 0."""
+    first, sign = steps[0]
+    parts = [first.node1 if sign > 0 else first.node2]
+    for comp, sign in steps:
+        parts.append(f"[{comp.name}] -> {comp.node2 if sign > 0 else comp.node1}")
+    return f"Mesh {mesh_number} (I_m{mesh_number}): " + " -> ".join(parts)
 
 
 def _matrix_rank(rows: list[list[float]], tol: float = 1e-10) -> int:
@@ -203,35 +206,16 @@ def _matrix_rank(rows: list[list[float]], tol: float = 1e-10) -> int:
     return rank
 
 
-def solve_mesh(
+def _check_loops(
     circuit: Circuit,
-    loops: list[list[str]] | None = None,
-) -> SolutionResult:
-    """Solve a planar DC circuit step-by-step using Mesh and Supermesh Analysis."""
-    chosen_loops = loops if loops is not None else circuit.mesh_loops
-    if not chosen_loops:
-        raise ValidationError(
-            "Invalid loops: Mesh Analysis requires a list of ordered component loops "
-            "(either via --loops, solve_mesh(circuit, loops=...), or .MESH lines in the netlist)."
-        )
-
+    traced_loops: list[list[tuple[Component, int]]],
+    incidence: list[list[int]],
+    dead_ends: set[str],
+) -> None:
+    """Check that the loops cover the circuit and are independent."""
     num_branches = len(circuit.components)
     num_nodes = len(circuit.nodes)
     expected_meshes = num_branches - num_nodes + 1
-
-    if expected_meshes <= 0:
-        raise ValidationError(
-            "Invalid loops: this circuit has no closed loops to solve with Mesh Analysis."
-        )
-
-    # Trace and validate each individual loop first so bad loop syntax gets a specific error
-    traced_loops: list[list[tuple[Component, int]]] = []
-    loop_descriptions: list[str] = []
-    for idx, comp_names in enumerate(chosen_loops, start=1):
-        traced, desc = _trace_single_loop(circuit, comp_names, idx)
-        traced_loops.append(traced)
-        loop_descriptions.append(desc)
-
     if len(traced_loops) != expected_meshes:
         raise ValidationError(
             f"Invalid loops: this circuit has B={num_branches} branches and N={num_nodes} "
@@ -239,23 +223,10 @@ def solve_mesh(
             f"but {len(traced_loops)} loop(s) were provided."
         )
 
-    num_meshes = len(traced_loops)
-    comp_index = {comp.name: i for i, comp in enumerate(circuit.components)}
-
-    # Build M x B loop-branch incidence matrix S:
-    # S[m][b] = +1 if mesh m traverses branch b from node1->node2, -1 if node2->node1, else 0
-    incidence: list[list[int]] = [
-        [0 for _ in range(num_branches)] for _ in range(num_meshes)
-    ]
-    for m, steps in enumerate(traced_loops):
-        for comp, sign in steps:
-            incidence[m][comp_index[comp.name]] = sign
-
-    # Every component must appear in at least one mesh loop (catches missed branches / open stubs)
     uncovered = [
         comp.name
-        for b_idx, comp in enumerate(circuit.components)
-        if all(incidence[m][b_idx] == 0 for m in range(num_meshes))
+        for idx, comp in enumerate(circuit.components)
+        if comp.name not in dead_ends and all(row[idx] == 0 for row in incidence)
     ]
     if uncovered:
         joined = ", ".join(f"'{name}'" for name in uncovered)
@@ -264,215 +235,299 @@ def solve_mesh(
             f"Every circuit branch must belong to at least one mesh."
         )
 
-    # Check that all M loops are linearly independent
-    float_incidence = [[float(val) for val in row] for row in incidence]
-    if _matrix_rank(float_incidence) < num_meshes:
+    if _matrix_rank([[float(val) for val in row] for row in incidence]) < expected_meshes:
         raise ValidationError(
             "Invalid loops: the provided loops are linearly dependent (one loop is a "
             "combination of others). List only independent 'window-pane' meshes."
         )
 
-    unknown_names = [f"I_m{m + 1}" for m in range(num_meshes)]
+
+def _walk_from(
+    start: str, branches: list[Branch]
+) -> dict[str, list[tuple[Branch, int]]]:
+    """Return a path from `start` to every node, using only branches with a known voltage.
+
+    Each path is a list of (branch, sign), sign = +1 if it is walked node1 -> node2.
+    """
+    paths: dict[str, list[tuple[Branch, int]]] = {start: []}
+    queue: deque[str] = deque([start])
+    while queue:
+        node = queue.popleft()
+        for branch in branches:
+            comp = branch.comp
+            if branch.law == "I" or node not in (comp.node1, comp.node2):
+                continue
+            sign = 1 if comp.node1 == node else -1
+            neighbor = comp.node2 if sign > 0 else comp.node1
+            if neighbor not in paths:
+                paths[neighbor] = paths[node] + [(branch, sign)]
+                queue.append(neighbor)
+    return paths
+
+
+def solve_mesh(
+    circuit: Circuit,
+    loops: list[list[str]] | None = None,
+) -> SolutionResult:
+    """Solve a planar circuit step-by-step using Mesh and Supermesh Analysis.
+
+    Uses `loops` if given, else the .MESH lines of the netlist, else finds the meshes itself.
+    """
+    if len(circuit.components) - len(circuit.nodes) + 1 <= 0:
+        raise ValidationError(
+            "Invalid loops: this circuit has no closed loops to solve with Mesh Analysis."
+        )
+
+    chosen_loops = loops or circuit.mesh_loops
+    if chosen_loops:
+        traced_loops = [
+            _trace_single_loop(circuit, names, idx)
+            for idx, names in enumerate(chosen_loops, start=1)
+        ]
+    else:
+        traced_loops = find_meshes(circuit)
+    loop_descriptions = [
+        _describe_loop(steps, idx) for idx, steps in enumerate(traced_loops, start=1)
+    ]
+
+    branches = build_branches(circuit)
+    num_meshes = len(traced_loops)
+    comp_index = {comp.name: i for i, comp in enumerate(circuit.components)}
+
+    # Build M x B loop-branch incidence matrix S:
+    # S[m][b] = +1 if mesh m traverses branch b from node1->node2, -1 if node2->node1, else 0
+    incidence: list[list[int]] = [[0] * len(branches) for _ in range(num_meshes)]
+    for m, steps in enumerate(traced_loops):
+        for comp, sign in steps:
+            incidence[m][comp_index[comp.name]] = sign
+
+    dead_ends = find_dead_ends(circuit)
+    _check_loops(circuit, traced_loops, incidence, dead_ends)
+
+    # Unknowns: the mesh currents, then every voltage or current that controls a source
+    controls = list(dict.fromkeys(b.comp.control for b in branches if b.comp.control))
+    control_names = {
+        c: f"V({c[0]},{c[1]})" if len(c) == 2 else f"I({c[0]})" for c in controls
+    }
+    control_column = {c: num_meshes + k for k, c in enumerate(controls)}
+    mesh_names = [f"I_m{m + 1}" for m in range(num_meshes)]
+    unknown_names = mesh_names + [control_names[c] for c in controls]
+    size = len(unknown_names)
+    zero = 0.0 if circuit.frequency is None else 0j
+
     notes: list[str] = [
         "Planar circuit rule: Mesh Analysis applies only to planar circuits (circuits drawable on a flat plane without crossing wires).",
         "Sign rules: V has (+) at node1 and (-) at node2; going (+) to (-) is a voltage drop (+V), while (-) to (+) is a voltage rise (-V). Shared resistors carry the algebraic sum/difference of their mesh currents.",
     ]
+    notes.extend(describe_branches(circuit, branches))
+    if not chosen_loops:
+        notes.append("Mesh loops were found automatically from the netlist:")
     notes.extend(loop_descriptions)
+    if dead_ends:
+        joined = ", ".join(c.name for c in circuit.components if c.name in dead_ends)
+        notes.append(f"Dead end: {joined} is on no closed loop, so its current is 0 A.")
 
-    # Build raw KVL (resistors & voltage sources only) for each mesh m:
-    # raw_a[m] * I_mesh = raw_b[m], plus unknown current-source voltage drops cs_coeff[m][k] * V_cs_k
-    current_sources = [c for c in circuit.components if c.kind == "I"]
-    num_cs = len(current_sources)
+    def current_terms(branch: Branch, sign: int, first: int = 0) -> list[tuple[float, str]]:
+        """Write sign * (branch current) with mesh currents, starting with mesh `first`."""
+        column = comp_index[branch.comp.name]
+        order = [first] + [m for m in range(num_meshes) if m != first]
+        return [
+            (sign * incidence[m][column], mesh_names[m]) for m in order if incidence[m][column]
+        ]
 
-    raw_a: list[list[float]] = [
-        [0.0 for _ in range(num_meshes)] for _ in range(num_meshes)
-    ]
-    raw_b: list[float] = [0.0 for _ in range(num_meshes)]
-    raw_terms: list[list[str]] = [[] for _ in range(num_meshes)]
+    def add_drop(
+        row: list[float | complex], branch: Branch, sign: float, first: int = 0
+    ) -> tuple[float | complex, list[tuple[float, str]]]:
+        """Add sign * (V(node1) - V(node2)) of a branch to an equation.
 
+        Unknowns go into `row`. Returns (the known part, the terms to print).
+        """
+        if branch.law == "Z":
+            column = comp_index[branch.comp.name]
+            for m in range(num_meshes):
+                row[m] += sign * incidence[m][column] * branch.value
+            inner = current_terms(branch, 1 if sign > 0 else -1, first)
+            if not inner:
+                return zero, []
+            if len(inner) == 1:
+                return zero, [(inner[0][0], f"{branch.label}*{inner[0][1]}")]
+            return zero, [(1, f"{branch.label}*({join_terms(inner)})")]
+        if branch.comp.control:
+            control = branch.comp.control
+            row[control_column[control]] += sign * branch.gain
+            return zero, [gain_term(sign, branch.gain, control_names[control])]
+        if branch.value == 0:
+            return zero, []
+        return sign * branch.value, [signed_amount(sign, branch.value, "V")]
+
+    # Build raw KVL (every branch except current sources) for each mesh m:
+    # raw_a[m] * x + raw_b[m] = 0, plus unknown current-source voltages, handled in step 2
+    raw_a: list[list[float | complex]] = [[zero] * size for _ in range(num_meshes)]
+    raw_b: list[float | complex] = [zero] * num_meshes
+    raw_terms: list[list[tuple[float, str]]] = [[] for _ in range(num_meshes)]
     for m, steps in enumerate(traced_loops):
         for comp, sign in steps:
-            b_idx = comp_index[comp.name]
-            if comp.kind == "R":
-                # Voltage drop along mesh m direction = R * sum_j (sign * S[j][b]) * I_mj
-                sharing_parts: list[str] = []
-                for j in range(num_meshes):
-                    rel = sign * incidence[j][b_idx]
-                    if rel != 0:
-                        raw_a[m][j] += rel * comp.value
-                        prefix = "" if (not sharing_parts and rel > 0) else ("+ " if rel > 0 else "- ")
-                        if not sharing_parts and rel < 0:
-                            prefix = "-"
-                        sharing_parts.append(f"{prefix}I_m{j + 1}")
-                inner = " ".join(sharing_parts)
-                raw_terms[m].append(f"{comp.raw_value}*({inner})")
+            branch = branches[comp_index[comp.name]]
+            if branch.law != "I":
+                known, terms = add_drop(raw_a[m], branch, sign, first=m)
+                raw_b[m] += known
+                raw_terms[m] += terms
 
-            elif comp.kind == "V":
-                # sign == +1: (+) node1 -> (-) node2 is a voltage DROP (+V on LHS => -V on RHS)
-                # sign == -1: (-) node2 -> (+) node1 is a voltage RISE (-V on LHS => +V on RHS)
-                drop = sign * comp.value
-                raw_b[m] -= drop
-                if drop >= 0:
-                    raw_terms[m].append(f"+ {abs(drop):g} V")
-                else:
-                    raw_terms[m].append(f"- {abs(drop):g} V")
-
-    matrix_a: list[list[float]] = []
-    vector_b: list[float] = []
+    matrix_a: list[list[float | complex]] = []
+    vector_b: list[float | complex] = []
     equations: list[str] = []
 
     # Step 1: Add 1 current constraint equation for each current source
-    for cs in current_sources:
-        b_idx = comp_index[cs.name]
-        row = [float(incidence[m][b_idx]) for m in range(num_meshes)]
+    current_sources = [b for b in branches if b.law == "I"]
+    for branch in current_sources:
+        comp = branch.comp
+        if comp.name in dead_ends:
+            raise ValidationError(
+                f"Mesh Analysis cannot solve this circuit: '{comp.name}' is a current source "
+                f"on a dead end. Use Nodal Analysis instead."
+            )
+        column = comp_index[comp.name]
+        involved = [m for m in range(num_meshes) if incidence[m][column] != 0]
+        row = [zero + incidence[m][column] for m in range(num_meshes)] + [zero] * len(controls)
+        rhs = format_with_unit(branch.value, "A")
+        if comp.control:
+            row[control_column[comp.control]] -= branch.gain
+            rhs = join_terms([gain_term(1, branch.gain, control_names[comp.control])])
         matrix_a.append(row)
-        vector_b.append(cs.value)
+        vector_b.append(branch.value)
 
-        involved_meshes = [
-            m for m in range(num_meshes) if incidence[m][b_idx] != 0
-        ]
-        lhs_pieces: list[str] = []
-        for m in involved_meshes:
-            s = incidence[m][b_idx]
-            if not lhs_pieces:
-                lhs_pieces.append(f"I_m{m + 1}" if s > 0 else f"-I_m{m + 1}")
-            else:
-                lhs_pieces.append(f"+ I_m{m + 1}" if s > 0 else f"- I_m{m + 1}")
-        lhs_str = " ".join(lhs_pieces)
-
-        if len(involved_meshes) == 1:
-            m_only = involved_meshes[0] + 1
+        constraint = f"{join_terms(current_terms(branch, 1))} = {rhs}"
+        if len(involved) == 1:
             equations.append(
-                f"Current source constraint ({cs.name} in Mesh {m_only}): "
-                f"{lhs_str} = {format_with_unit(cs.value, 'A')}"
+                f"Current source constraint ({comp.name} in Mesh {involved[0] + 1}): {constraint}"
             )
         else:
-            mesh_list = ", ".join(f"Mesh {m + 1}" for m in involved_meshes)
+            mesh_list = ", ".join(f"Mesh {m + 1}" for m in involved)
             notes.append(
-                f"Supermesh formed: Current source {cs.name} ({format_with_unit(cs.value, 'A')}) "
-                f"is shared between {mesh_list}. We write a current constraint for {cs.name} "
+                f"Supermesh formed: Current source {comp.name} ({rhs}) "
+                f"is shared between {mesh_list}. We write a current constraint for {comp.name} "
                 f"and combine {mesh_list} into a Supermesh KVL equation."
             )
             equations.append(
-                f"Supermesh current constraint ({cs.name} shared by {mesh_list}): "
-                f"{lhs_str} = {format_with_unit(cs.value, 'A')}"
+                f"Supermesh current constraint ({comp.name} shared by {mesh_list}): {constraint}"
             )
 
-    # Step 2: Eliminate unknown current-source voltages by combining shared meshes into Supermeshes
-    # Each active KVL item tracks:
-    #   "weights": {mesh_index: multiplier}
-    #   "cs_coeffs": [coeff on V(cs_0), ..., coeff on V(cs_{P-1})]
-    active_kvls: list[dict[str, object]] = []
-    for m in range(num_meshes):
-        cs_coeffs = [
-            float(incidence[m][comp_index[cs.name]]) for cs in current_sources
-        ]
-        active_kvls.append({"weights": {m: 1.0}, "cs_coeffs": cs_coeffs})
-
-    for cs_idx in range(num_cs):
-        containing = [
-            idx
-            for idx, item in enumerate(active_kvls)
-            if abs(item["cs_coeffs"][cs_idx]) > 1e-12  # type: ignore[index]
-        ]
+    # Step 2: Eliminate unknown current-source voltages by combining shared meshes.
+    # Each entry is (weights, cs_coeffs): how much of each mesh KVL it contains, and what is
+    # left of the unknown voltage across each current source.
+    active_kvls: list[tuple[list[float], list[float]]] = [
+        (
+            [1.0 if k == m else 0.0 for k in range(num_meshes)],
+            [float(incidence[m][comp_index[b.comp.name]]) for b in current_sources],
+        )
+        for m in range(num_meshes)
+    ]
+    for cs_idx in range(len(current_sources)):
+        containing = [item for item in active_kvls if abs(item[1][cs_idx]) > 1e-12]
         if not containing:
             continue
-        piv_pos = containing[0]
-        piv_item = active_kvls[piv_pos]
-        piv_c = float(piv_item["cs_coeffs"][cs_idx])  # type: ignore[index]
-        piv_weights: dict[int, float] = piv_item["weights"]  # type: ignore[assignment]
-
-        for other_pos in containing[1:]:
-            other_item = active_kvls[other_pos]
-            other_c = float(other_item["cs_coeffs"][cs_idx])  # type: ignore[index]
-            factor = other_c / piv_c
-
-            # Combine weights: new_other = other - factor * pivot
-            other_weights: dict[int, float] = other_item["weights"]  # type: ignore[assignment]
-            for m_key, w_val in piv_weights.items():
-                other_weights[m_key] = other_weights.get(m_key, 0.0) - factor * w_val
-                if abs(other_weights[m_key]) < 1e-12:
-                    del other_weights[m_key]
-
-            other_cs: list[float] = other_item["cs_coeffs"]  # type: ignore[assignment]
-            piv_cs: list[float] = piv_item["cs_coeffs"]  # type: ignore[assignment]
-            for k in range(num_cs):
-                other_cs[k] -= factor * piv_cs[k]
-
-        # Remove pivot equation (which contained the unknown voltage across cs_idx)
-        active_kvls.pop(piv_pos)
+        pivot_weights, pivot_cs = containing[0]
+        # Remove the pivot equation (which contained the unknown voltage across cs_idx)
+        # and subtract it from the others, so that voltage cancels out
+        active_kvls = [item for item in active_kvls if item is not containing[0]]
+        for weights, cs_coeffs in containing[1:]:
+            factor = cs_coeffs[cs_idx] / pivot_cs[cs_idx]
+            weights[:] = [a - factor * b for a, b in zip(weights, pivot_weights)]
+            cs_coeffs[:] = [a - factor * b for a, b in zip(cs_coeffs, pivot_cs)]
 
     # Convert each remaining active KVL / Supermesh KVL into a row of A * x = b
-    for item in active_kvls:
-        weights: dict[int, float] = item["weights"]  # type: ignore[assignment]
-        sorted_meshes = sorted(weights.keys())
+    for weights, _ in active_kvls:
+        involved = [m for m in range(num_meshes) if abs(weights[m]) > 1e-12]
+        # Normalize sign so the first mesh in the combination has a positive weight
+        flip = -1.0 if weights[involved[0]] < 0 else 1.0
 
-        # Normalize sign so the first mesh in the combination has a positive weight (+1)
-        first_w = weights[sorted_meshes[0]]
-        if first_w < 0:
-            for k in sorted_meshes:
-                weights[k] = -weights[k]
+        row = [zero] * size
+        rhs_value = zero
+        terms: list[tuple[float, str]] = []
+        for m in involved:
+            weight = flip * weights[m]
+            row = [a + weight * b for a, b in zip(row, raw_a[m])]
+            rhs_value -= weight * raw_b[m]
+            scale = "" if abs(abs(weight) - 1.0) < 1e-12 else f"{abs(weight):g}*"
+            terms += [(weight * sign, scale + text) for sign, text in raw_terms[m]]
+        matrix_a.append(row)
+        vector_b.append(rhs_value)
 
-        row_a = [0.0 for _ in range(num_meshes)]
-        rhs_b = 0.0
-        combined_terms: list[str] = []
-
-        for m in sorted_meshes:
-            w = weights[m]
-            for j in range(num_meshes):
-                row_a[j] += w * raw_a[m][j]
-            rhs_b += w * raw_b[m]
-
-            mesh_expr = " + ".join(raw_terms[m]).replace("+ + ", "+ ").replace("+ - ", "- ")
-            if abs(w - 1.0) < 1e-12:
-                combined_terms.append(mesh_expr)
-            elif abs(w + 1.0) < 1e-12:
-                combined_terms.append(f"-({mesh_expr})")
-            else:
-                combined_terms.append(f"{w:g}*({mesh_expr})")
-
-        matrix_a.append(row_a)
-        vector_b.append(rhs_b)
-
-        full_kvl_expr = " + ".join(combined_terms).replace("+ - ", "- ")
-        if len(sorted_meshes) == 1:
-            m_num = sorted_meshes[0] + 1
-            equations.append(f"KVL around Mesh {m_num}: {full_kvl_expr} = 0")
+        if len(involved) == 1:
+            label = f"KVL around Mesh {involved[0] + 1}"
         else:
-            label = " + ".join(f"Mesh {m + 1}" for m in sorted_meshes)
-            equations.append(f"Supermesh KVL ({label}): {full_kvl_expr} = 0")
+            label = f"Supermesh KVL ({' + '.join(f'Mesh {m + 1}' for m in involved)})"
+        equations.append(f"{label}: {join_terms(terms)} = 0")
 
     if len(matrix_a) != num_meshes:
         raise ValidationError(
-            "Invalid loops or conflicting current sources: could not form a square "
-            f"{num_meshes}x{num_meshes} system of mesh equations."
+            "Mesh Analysis cannot solve this circuit: part of it is connected only through "
+            "current sources, so their mesh equations are not independent. "
+            "Use Nodal Analysis instead."
         )
 
-    # Step 3: Solve A * I_mesh = b with hand-written Gaussian elimination
+    # Step 3: Add 1 equation that defines each controlling voltage or current
+    for control in controls:
+        row = [zero] * size
+        rhs_value = zero
+        terms = []
+        if len(control) == 1:
+            branch = branches[comp_index[control[0]]]
+            for m in range(num_meshes):
+                row[m] -= incidence[m][comp_index[control[0]]]
+            terms = current_terms(branch, 1)
+        else:
+            path = _walk_from(control[0], branches).get(control[1])
+            if path is None:
+                raise ValidationError(
+                    f"Mesh Analysis cannot write the controlling voltage {control_names[control]} "
+                    f"with mesh currents, because only current sources connect those nodes. "
+                    f"Use Nodal Analysis instead."
+                )
+            for branch, sign in path:
+                known, new_terms = add_drop(row, branch, sign)
+                rhs_value += known
+                terms += new_terms
+            row = [-val for val in row]
+        row[control_column[control]] += 1.0
+        matrix_a.append(row)
+        vector_b.append(rhs_value)
+        equations.append(
+            f"Controlling {'current' if len(control) == 1 else 'voltage'}: "
+            f"{control_names[control]} = {join_terms(terms)}"
+        )
+
+    # Step 4: Solve A * x = b with hand-written Gaussian elimination
     gauss_res = gaussian_elimination(matrix_a, vector_b, unknown_names)
-    mesh_currents = {
-        name: val for name, val in zip(unknown_names, gauss_res.solution)
-    }
+    solution = gauss_res.solution
 
-    # Step 4: Compute branch currents (node1 -> node2) from mesh currents
-    branch_currents: dict[str, float] = {}
-    for b_idx, comp in enumerate(circuit.components):
-        curr = 0.0
-        for m in range(num_meshes):
-            curr += incidence[m][b_idx] * gauss_res.solution[m]
-        branch_currents[comp.name] = curr
+    # Step 5: Compute branch currents (node1 -> node2) from mesh currents
+    branch_currents: dict[str, float | complex] = {}
+    for column, comp in enumerate(circuit.components):
+        branch_currents[comp.name] = sum(
+            (incidence[m][column] * solution[m] for m in range(num_meshes)), zero
+        )
 
-    # Step 5: Reconstruct all node voltages from ground V(0) = 0 V via R and V branches
-    node_voltages = _reconstruct_node_voltages(circuit, branch_currents)
+    # Step 6: Reconstruct all node voltages by walking from ground V(0) = 0 V
+    branch_drops: dict[str, float | complex] = {}
+    for branch in branches:
+        if branch.law == "Z":
+            branch_drops[branch.comp.name] = branch.value * branch_currents[branch.comp.name]
+        elif branch.law == "V":
+            drop = branch.value
+            if branch.comp.control:
+                drop += branch.gain * solution[control_column[branch.comp.control]]
+            branch_drops[branch.comp.name] = drop
+    node_voltages = clean_dust(_reconstruct_node_voltages(circuit, branches, branch_drops, zero))
 
-    # Step 6: Compute component powers and verify total power balances to zero
+    # Step 7: Compute component powers and verify total power balances to zero
     (
         comp_results,
         absorbed,
         supplied,
         net_sum,
         is_balanced,
-    ) = build_power_and_component_results(circuit, node_voltages, branch_currents)
+    ) = build_power_and_component_results(circuit, branches, node_voltages, branch_currents)
 
     return SolutionResult(
         method="Mesh Analysis",
@@ -482,60 +537,48 @@ def solve_mesh(
         matrix_a=matrix_a,
         vector_b=vector_b,
         gaussian_result=gauss_res,
-        unknown_values=dict(mesh_currents),
+        unknown_values=dict(zip(unknown_names, solution)),
         node_voltages=node_voltages,
         component_results=comp_results,
         total_power_absorbed=absorbed,
         total_power_supplied=supplied,
         net_power_sum=net_sum,
         power_balanced=is_balanced,
-        mesh_currents=mesh_currents,
+        mesh_currents=dict(zip(mesh_names, solution)),
         mesh_loop_descriptions=loop_descriptions,
+        frequency=circuit.frequency,
     )
 
 
 def _reconstruct_node_voltages(
     circuit: Circuit,
-    branch_currents: dict[str, float],
-) -> dict[str, float]:
-    """Walk from ground V(0) = 0 V across resistors and voltage sources to find V(node)."""
-    # Build directed voltage-change adjacency: (neighbor, V(neighbor) - V(curr))
-    adj: dict[str, list[tuple[str, float, str]]] = {n: [] for n in circuit.nodes}
-    for comp in circuit.components:
-        if comp.kind == "R":
-            # V(node1) - V(node2) = I * R
-            v_drop = branch_currents[comp.name] * comp.value
-        elif comp.kind == "V":
-            # V(node1) - V(node2) = V_val
-            v_drop = comp.value
-        else:
-            continue
+    branches: list[Branch],
+    branch_drops: dict[str, float | complex],
+    zero: float | complex,
+) -> dict[str, float | complex]:
+    """Walk from ground V(0) = 0 V across known branch voltages to find every V(node)."""
+    node_voltages: dict[str, float | complex] = {}
+    for node, path in _walk_from("0", branches).items():
+        node_voltages[node] = zero - sum(
+            sign * branch_drops[branch.comp.name] for branch, sign in path
+        )
 
-        # From node1 to node2: V(node2) = V(node1) - v_drop
-        adj[comp.node1].append((comp.node2, -v_drop, comp.name))
-        # From node2 to node1: V(node1) = V(node2) + v_drop
-        adj[comp.node2].append((comp.node1, v_drop, comp.name))
+    if len(node_voltages) < len(circuit.nodes):
+        missing = ", ".join(f"'{n}'" for n in circuit.nodes if n not in node_voltages)
+        raise ValidationError(
+            f"Mesh Analysis cannot find the voltage of node(s) {missing}, because only current "
+            f"sources connect them to ground. Use Nodal Analysis instead."
+        )
 
-    node_voltages: dict[str, float] = {"0": 0.0}
-    queue: deque[str] = deque(["0"])
-
-    while queue:
-        curr = queue.popleft()
-        curr_v = node_voltages[curr]
-        for neighbor, delta_v, comp_name in adj[curr]:
-            implied_v = curr_v + delta_v
-            if neighbor not in node_voltages:
-                if abs(implied_v) < 1e-15:
-                    implied_v = 0.0
-                node_voltages[neighbor] = implied_v
-                queue.append(neighbor)
-            else:
-                # KVL consistency sanity check across all paths
-                scale = max(1.0, abs(node_voltages[neighbor]), abs(implied_v))
-                if abs(node_voltages[neighbor] - implied_v) > 1e-6 * scale:
-                    raise ValidationError(
-                        f"KVL inconsistency detected at node '{neighbor}' via '{comp_name}'. "
-                        f"Check that your mesh loops form a valid basis for a planar circuit."
-                    )
+    # KVL consistency sanity check across the branches the walk did not use
+    largest = max(abs(volts) for volts in node_voltages.values())
+    for name, drop in branch_drops.items():
+        comp = circuit.get_component(name)
+        actual = node_voltages[comp.node1] - node_voltages[comp.node2]
+        if abs(actual - drop) > 1e-6 * max(largest, abs(drop)):
+            raise ValidationError(
+                f"KVL inconsistency detected at '{name}'. "
+                f"Check that your mesh loops form a valid basis for a planar circuit."
+            )
 
     return {node: node_voltages[node] for node in circuit.nodes}
