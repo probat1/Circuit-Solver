@@ -48,7 +48,6 @@ def solve_nodal(circuit: Circuit) -> SolutionResult:
         f"I({b.comp.name})" for b in voltage_branches
     ]
 
-    # Initialize A (size x size) and b (size) with zeros
     zero = 0.0 if circuit.frequency is None else 0j
     matrix_a: list[list[float | complex]] = [[zero] * size for _ in range(size)]
     vector_b: list[float | complex] = [zero] * size
@@ -77,7 +76,9 @@ def solve_nodal(circuit: Circuit) -> SolutionResult:
 
     notes: list[str] = [
         "Ground reference: V(0) = 0 V.",
-        "Sign rules: For V sources, node1 is (+) and node2 is (-), with unknown current I(V) defined flowing from (+) to (-) inside the source. For I sources, current flows from node1 to node2 inside the source.",
+        "Sign rules: For V sources, node1 is (+) and node2 is (-), with unknown current I(V) "
+        "defined flowing from (+) to (-) inside the source. For I sources, current flows from "
+        "node1 to node2 inside the source.",
     ]
     notes.extend(describe_branches(circuit, branches))
 

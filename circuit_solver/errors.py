@@ -1,7 +1,7 @@
 """Custom plain-English exceptions for circuit-solver.
 
 All user-facing errors inherit from CircuitError so the CLI and Streamlit app
-can catch them cleanly and display helpful messages instead of raw tracebacks.
+can catch them and show a message instead of a traceback.
 """
 
 
