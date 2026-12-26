@@ -535,8 +535,11 @@ def solve_mesh(
     _check_loops(circuit, traced_loops, system.incidence, dead_ends)
 
     notes: list[str] = [
-        "Planar circuit rule: Mesh Analysis applies only to planar circuits (circuits drawable on a flat plane without crossing wires).",
-        "Sign rules: V has (+) at node1 and (-) at node2; going (+) to (-) is a voltage drop (+V), while (-) to (+) is a voltage rise (-V). Shared resistors carry the algebraic sum/difference of their mesh currents.",
+        "Planar circuit rule: Mesh Analysis applies only to planar circuits "
+        "(circuits drawable on a flat plane without crossing wires).",
+        "Sign rules: V has (+) at node1 and (-) at node2; going (+) to (-) is a voltage drop "
+        "(+V), while (-) to (+) is a voltage rise (-V). Shared resistors carry the algebraic "
+        "sum/difference of their mesh currents.",
     ]
     notes.extend(describe_branches(circuit, system.branches))
     if not chosen_loops:
